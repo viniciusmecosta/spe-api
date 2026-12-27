@@ -11,6 +11,12 @@ from app.features.reports.report_schemas import (
     ReportAdjustmentItem,
 )
 from app.features.time_records.time_record_models import TimeRecord
+from app.shared.daily_excess_composition import (
+    format_minutes_hhmm,
+    resolve_daily_excess_composition,
+    seconds_to_minutes,
+    split_excess_minutes,
+)
 from app.shared.enums import AdjustmentStatus, AdjustmentType, DayOfWeek
 from app.shared.time_calculation_service import approved_waivers
 
@@ -84,6 +90,7 @@ class ReportResponseBuilder:
             has_excess: bool,
             excess_status: str | None,
             daily_excess_id: int | None,
+            daily_excess_adj: AdjustmentRequest | None = None,
     ) -> DailyExcessInfo | None:
         if not has_excess:
             return None
@@ -92,17 +99,45 @@ class ReportResponseBuilder:
         approved_sec = float(getattr(accounted_res, 'approved_seconds', 0.0) or 0.0)
         unapproved_sec = max(0.0, total_sec - approved_sec)
 
-        total_min = round(total_sec / 60)
-        approved_min = round(approved_sec / 60)
-        unapproved_min = round(unapproved_sec / 60)
+        adj_total = getattr(daily_excess_adj, "amount_minutes", None) if daily_excess_adj is not None else None
+        computed_total = seconds_to_minutes(total_sec)
+        if adj_total is not None and adj_total >= 0 and (total_sec <= 0 or abs(total_sec - adj_total * 60) < 60):
+            total_min = int(adj_total)
+        else:
+            total_min = computed_total
+
+        approved_min = min(total_min, seconds_to_minutes(approved_sec)) if total_min > 0 else 0
+        unapproved_min = max(0, total_min - approved_min)
+
+        has_comp = bool(getattr(accounted_res, "has_composition", True))
+        if total_min == 0:
+            work_min, early_min = 0, 0
+        elif has_comp and total_sec > 0:
+            early_sec = float(getattr(accounted_res, "early_return_seconds", 0.0) or 0.0)
+            comp = split_excess_minutes(total_sec, early_sec, canonical_total_minutes=total_min)
+            work_min, early_min = comp.work_excess_minutes, comp.early_return_minutes
+        else:
+            resolved_work, resolved_early = resolve_daily_excess_composition(
+                total_minutes=total_min,
+                primary_work_minutes=getattr(daily_excess_adj, "work_excess_minutes", None) if daily_excess_adj is not None else None,
+                primary_early_minutes=getattr(daily_excess_adj, "early_return_minutes", None) if daily_excess_adj is not None else None,
+                reason_text=getattr(daily_excess_adj, "reason_text", None) if daily_excess_adj is not None else None,
+                prefer_summary=False,
+            )
+            if resolved_work is not None and resolved_early is not None:
+                work_min, early_min = resolved_work, resolved_early
+            else:
+                work_min, early_min = 0, 0
 
         total_hrs = round(total_sec / 3600.0, 2)
         approved_hrs = round(approved_sec / 3600.0, 2)
         unapproved_hrs = round(unapproved_sec / 3600.0, 2)
 
-        total_time_str = self.format_duration(total_sec)
-        approved_time_str = self.format_duration(approved_sec)
-        unapproved_time_str = self.format_duration(unapproved_sec)
+        total_time_str = format_minutes_hhmm(total_min)
+        approved_time_str = format_minutes_hhmm(approved_min)
+        unapproved_time_str = format_minutes_hhmm(unapproved_min)
+        work_time_str = format_minutes_hhmm(work_min)
+        early_time_str = format_minutes_hhmm(early_min)
 
         return DailyExcessInfo(
             has_excess=True,
@@ -120,6 +155,10 @@ class ReportResponseBuilder:
             blocked_minutes=unapproved_min,
             blocked_time=unapproved_time_str,
             blocked_hours=unapproved_hrs,
+            work_excess_minutes=work_min,
+            work_excess_time=work_time_str,
+            early_return_minutes=early_min,
+            early_return_time=early_time_str,
         )
 
     def _to_report_adjustment_item(self, adj: Any, current: date) -> ReportAdjustmentItem:
@@ -182,7 +221,13 @@ class ReportResponseBuilder:
         accounted_res = period_result.daily_accounted_results[current]
         accounted_time_str = self.format_duration(accounted_res.accounted_seconds)
         has_excess, excess_status, daily_excess_id = self._determine_excess_info(accounted_res, daily_excess_adj, schedule)
-        excess_info = self._build_daily_excess_info(accounted_res, has_excess, excess_status, daily_excess_id)
+        excess_info = self._build_daily_excess_info(
+            accounted_res,
+            has_excess,
+            excess_status,
+            daily_excess_id,
+            daily_excess_adj=daily_excess_adj,
+        )
 
         day_adjustments_list = self._build_day_adjustments_list(day_adjustments, current)
         punches = self._build_history_punches(day_records, is_manager)
@@ -324,7 +369,13 @@ class ReportResponseBuilder:
 
         accounted_res = period_result.daily_accounted_results[current]
         has_excess, excess_status, daily_excess_id = self._determine_excess_info(accounted_res, daily_excess_adj, schedule)
-        excess_info = self._build_daily_excess_info(accounted_res, has_excess, excess_status, daily_excess_id)
+        excess_info = self._build_daily_excess_info(
+            accounted_res,
+            has_excess,
+            excess_status,
+            daily_excess_id,
+            daily_excess_adj=daily_excess_adj,
+        )
 
         punches = list(daily_res.punches)
         if is_waiver:

@@ -100,10 +100,61 @@ Controller: [`app/features/adjustments/adjustment_router.py`](../app/features/ad
 | `POST` | `/api/v1/adjustments/admin/waive` | `MANAGER` | Lança abono administrativo para um funcionário. |
 | `POST` | `/api/v1/adjustments/{id}/attachments` | `EMPLOYEE` (autor) / `MANAGER` | Envia anexo (atestado ou comprovante) para a solicitação de ajuste. |
 | `GET` | `/api/v1/adjustments/{id}/download` | `EMPLOYEE` (autor) / `MANAGER` | Baixa o anexo da solicitação de ajuste. |
-| `GET` | `/api/v1/adjustments` | `EMPLOYEE` / `MANAGER` | Lista ajustes filtrando por `scope` (`mine` ou `team`), `month`, `year`, `status` (`PENDING`, `APPROVED`, `REJECTED`, `NOT_PENDING`), `order_by` e `order_direction`. |
+| `GET` | `/api/v1/adjustments/summary-by-user` | `MANAGER` / `MAINTAINER` (`403` para `EMPLOYEE`) | Retorna o resumo agregado de pendências e histórico por colaborador elegível (`adjustment_type` e `include_inactive` opcionais). |
+| `GET` | `/api/v1/adjustments` | `EMPLOYEE` / `MANAGER` | Lista ajustes filtrando por `scope` (`mine` ou `team`), `month`, `year`, `status` (`PENDING`, `APPROVED`, `REJECTED`, `NOT_PENDING`), `order_by`, `order_direction`, `user_id` (`>= 1`, efetivo apenas em `scope=team`) e `adjustment_type`. |
 | `PUT` | `/api/v1/adjustments/{id}/review` | `MANAGER` | Aprova ou rejeita um ajuste (`status: "APPROVED" \| "REJECTED"`, com `comment` obrigatório na rejeição) e recalcula o dia. |
 | `DELETE` | `/api/v1/adjustments/{id}` | `MANAGER` | Exclui uma solicitação de ajuste informando `reason` na query. |
-| `PUT` | `/api/v1/adjustments/admin/{id}/revert-status` | `MAINTAINER` | Reverte o status de um ajuste já avaliado e recalcula a apuração do dia. |
+| `PUT` | `/api/v1/adjustments/admin/{id}/revert-status` | `MAINTAINER` | Reverte o status de um ajuste já avaliado e recalcula a apuração do dia. Para `DAILY_EXCESS`, aceita `approved_amount_minutes` opcional (`>= 0`). |
+
+#### Detalhes de `GET /api/v1/adjustments/summary-by-user`
+
+- Query params opcionais:
+  - `adjustment_type`: filtra as contagens (`pending_count`, `history_count`) e `oldest_pending_date` por tipo de ajuste.
+  - `include_inactive` (default `false`): quando `true`, inclui também colaboradores inativos sem pendências.
+- Colaboradores elegíveis (`role=EMPLOYEE`): todos os ativos (com 0 ou mais ajustes), inativos com pelo menos uma pendência por padrão e demais inativos apenas com `include_inactive=true`.
+- Ordenação fixa: `pending_count DESC`, `oldest_pending_date ASC NULLS LAST`, `user_name ASC`, `user_id ASC`.
+
+Exemplo de resposta:
+
+```json
+{
+  "total_pending": 3,
+  "total_history": 12,
+  "employees": [
+    {
+      "user_id": 7,
+      "user_name": "Ana Silva",
+      "pending_count": 2,
+      "history_count": 5,
+      "oldest_pending_date": "2026-12-10"
+    },
+    {
+      "user_id": 12,
+      "user_name": "Bruno Lima",
+      "pending_count": 1,
+      "history_count": 0,
+      "oldest_pending_date": "2026-12-18"
+    }
+  ]
+}
+```
+
+#### Detalhes de `GET /api/v1/adjustments` e `metadata_info`
+
+- `user_id` (`>= 1`): aplicado apenas quando `scope=team`; em `scope=mine`, é ignorado em favor do próprio usuário autenticado.
+- `adjustment_type`: aplicado nos dois escopos. Em `scope=mine`, ajustes `DAILY_EXCESS` com status `PENDING` continuam ocultos mesmo quando `adjustment_type=DAILY_EXCESS`.
+- A resposta inclui `manager_name` (`string | null`) com o nome do gestor/mantenedor responsável pela revisão.
+- Em registros `DAILY_EXCESS`, o objeto `metadata_info` inclui `tempo_excedente_minutos`, `tempo_aprovado_minutos`, `motivo`, `jornada_excedente_minutos` (`int | null`), `almoco_adiantado_minutos` (`int | null`), `trabalhado_minutos` (`int | null`), `expediente_previsto_minutos` (`int | null`) e `periodo_fechado` (`bool`). Regras de composição e fallback em [`ajustes-minutos.md`](ajustes-minutos.md).
+
+#### Detalhes de `PUT /api/v1/adjustments/admin/{id}/revert-status`
+
+- Body: `status` (`AdjustmentStatus`), `comment` (`string`) e `approved_amount_minutes` opcional (`int | null`, `ge=0`).
+- O campo `approved_amount_minutes` aplica-se apenas a `DAILY_EXCESS`:
+  - `PENDING` → grava `approved_amount_minutes = null`.
+  - `REJECTED` → grava `approved_amount_minutes = 0`.
+  - `APPROVED` → grava o valor informado entre `0` e `amount_minutes`, ou o valor integral (`amount_minutes`) quando omitido/`null`.
+  - Retorna `400` se exceder `amount_minutes` e `422` se negativo.
+- Tabela completa de transições e exemplos em [`ajustes-minutos.md`](ajustes-minutos.md).
 
 ## 7. Apurações diárias, anomalias e espelhos (`/api/v1/daily-summaries`, `/api/v1/anomalies`, `/api/v1/timesheets`)
 
@@ -136,9 +187,9 @@ Controller: [`app/features/reports/report_router.py`](../app/features/reports/re
 | `GET` | `/api/v1/reports/dashboard` | `EMPLOYEE` / `MANAGER` | Retorna os dados do dashboard conforme o perfil do usuário logado. |
 | `GET` | `/api/v1/reports/my/dashboard` | `EMPLOYEE` | Retorna saldo do mês, horas trabalhadas e últimas batidas do funcionário. |
 | `GET` | `/api/v1/dashboard/manager` | `MANAGER` | Retorna os indicadores da equipe no dia (presentes, pendências e alertas). |
-| `GET` | `/api/v1/reports/history` | `EMPLOYEE` (próprio) / `MANAGER` | Retorna o histórico diário de batidas e saldos por `user_id`, `month` e `year`. |
+| `GET` | `/api/v1/reports/history` | `EMPLOYEE` (próprio) / `MANAGER` | Retorna o histórico diário de batidas e saldos por `user_id`, `month` e `year`. Em `DailyExcessInfo` (`excess`/`daily_excess`), inclui `work_excess_minutes`, `work_excess_time`, `early_return_minutes` e `early_return_time`. |
 | `GET` | `/api/v1/reports/team-hours` | `MANAGER` ou usuário com `can_export_report` | Retorna o total de horas trabalhadas pela equipe e por funcionário no mês/ano. |
-| `GET` | `/api/v1/reports/user/{user_id}` | `EMPLOYEE` (próprio) / `MANAGER` | Retorna o relatório detalhado de um funcionário no mês/ano. |
+| `GET` | `/api/v1/reports/user/{user_id}` | `EMPLOYEE` (próprio) / `MANAGER` | Retorna o relatório detalhado de um funcionário no mês/ano. Em `DailyExcessInfo` (`excess`/`daily_excess`), inclui `work_excess_minutes`, `work_excess_time`, `early_return_minutes` e `early_return_time`. |
 | `GET` | `/api/v1/reports/export/excel` | `MANAGER` ou usuário com `can_export_report` | Baixa a planilha `.xlsx` do mês (`regenerate=true` disponível para `MAINTAINER`). O funcionário autorizado só baixa o mês anterior, depois de fechado. |
 | `GET` | `/api/v1/reports/operational-export` | `MANAGER` | Baixa o JSON operacional do mês (`kind=marcacoes` individual ou coletivo, e `kind=jornada`). |
 | `GET` | `/api/v1/reports/aej-preview` | `MAINTAINER` | Baixa a prévia textual de jornada de um funcionário (`user_id`, `month`, `year`). Veja [`previa-jornada.md`](previa-jornada.md). |

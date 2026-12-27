@@ -33,6 +33,10 @@ class DailySummary(Base):
         CheckConstraint(
             "accounted_minutes <= worked_minutes", name="ck_daily_summaries_accounted"
         ),
+        CheckConstraint(
+            "work_excess_minutes >= 0 AND early_return_minutes >= 0",
+            name="ck_daily_summaries_excess_components_nonnegative",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -42,6 +46,8 @@ class DailySummary(Base):
     accounted_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
     expected_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
     excess_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
+    work_excess_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
+    early_return_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
     authorized_excess_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
     missing_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))
     waiver_minutes: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, server_default=text("0"))

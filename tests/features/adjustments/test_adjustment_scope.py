@@ -21,7 +21,8 @@ async def test_own_scope_uses_authenticated_identity(mocker, role):
     assert await service.list_adjustments(user, month=3, year=2026, skip=10, limit=20,
                                           status='PENDING', order_by='target_date', order_direction='asc') == ['own']
     own.assert_awaited_once_with(user_id=7, month=3, year=2026, skip=10, limit=20,
-                                status='PENDING', order_by='target_date', order_direction='asc')
+                                status='PENDING', order_by='target_date', order_direction='asc',
+                                adjustment_type=None)
     team.assert_not_awaited()
 
 

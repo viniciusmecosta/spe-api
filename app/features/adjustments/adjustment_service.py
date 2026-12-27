@@ -1,8 +1,9 @@
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DomainException
@@ -34,7 +35,11 @@ from app.features.adjustments.adjustment_schemas import (
     AdjustmentRequestResponse,
     AdjustmentReviewRequest,
     AdjustmentWaiverCreate,
+    TeamAdjustmentSummaryResponse,
+    UserAdjustmentSummaryItem,
 )
+from app.features.daily_summaries.daily_summary_service import daily_summary_service
+from app.features.payroll.payroll_repository import async_payroll_repository
 from app.features.payroll.payroll_service import payroll_service
 from app.features.system.audit_service import audit_service, serialize_model
 from app.features.time_records.time_record_models import TimeRecord
@@ -67,33 +72,97 @@ class AdjustmentService:
     def repo(self, value: AsyncAdjustmentRepository) -> None:
         self._repo = value
 
-    async def _enrich_adjustments_with_records(self, db: AsyncSession, adjustments: list[AdjustmentRequest]) -> list[
-        AdjustmentRequest]:
+    async def _enrich_adjustments_with_records(
+        self, db: AsyncSession, adjustments: list[AdjustmentRequest]
+    ) -> list[AdjustmentRequest]:
         if not adjustments:
             return []
 
-        user_ids = {a.user_id for a in adjustments}
-        min_date = min(a.target_date for a in adjustments)
-        max_date = max(a.target_date for a in adjustments)
+        dates_by_user: dict[int, set[date]] = {}
+        for adj in adjustments:
+            dates_by_user.setdefault(adj.user_id, set()).add(adj.target_date)
 
-        min_dt, _ = local_day_bounds(min_date)
-        _, max_dt = local_day_bounds(max_date)
+        user_conditions = []
+        for uid, dates in sorted(dates_by_user.items()):
+            bounds = [local_day_bounds(d) for d in sorted(dates)]
+            if len(bounds) == 1:
+                start_dt, end_dt = bounds[0]
+                date_condition = and_(
+                    TimeRecord.record_datetime >= start_dt,
+                    TimeRecord.record_datetime < end_dt,
+                )
+            else:
+                date_condition = or_(
+                    *(
+                        and_(
+                            TimeRecord.record_datetime >= start_dt,
+                            TimeRecord.record_datetime < end_dt,
+                        )
+                        for start_dt, end_dt in bounds
+                    )
+                )
+            user_conditions.append(and_(TimeRecord.user_id == uid, date_condition))
 
-        stmt = select(TimeRecord).where(
-            TimeRecord.user_id.in_(user_ids),
-            TimeRecord.record_datetime >= min_dt,
-            TimeRecord.record_datetime < max_dt,
-            TimeRecord.is_ignored.is_(False),
-        ).order_by(TimeRecord.record_datetime.asc())
+        records_filter = user_conditions[0] if len(user_conditions) == 1 else or_(*user_conditions)
+
+        stmt = (
+            select(TimeRecord)
+            .where(
+                records_filter,
+                TimeRecord.is_ignored.is_(False),
+                TimeRecord.deleted_at.is_(None),
+            )
+            .order_by(TimeRecord.record_datetime.asc())
+        )
         result = await db.scalars(stmt)
         records = result.all()
 
+        records_by_pair: dict[tuple[int, date], list[TimeRecord]] = {}
+        for record in records:
+            key = (record.user_id, to_app_timezone(record.record_datetime).date())
+            records_by_pair.setdefault(key, []).append(record)
+
         for adj in adjustments:
-            adj.time_records = [
-                r for r in records
-                if r.user_id == adj.user_id
-                and to_app_timezone(r.record_datetime).date() == adj.target_date
-            ]
+            adj.time_records = list(records_by_pair.get((adj.user_id, adj.target_date), ()))
+
+        excess_adjustments = [
+            a for a in adjustments if a.adjustment_type == AdjustmentType.DAILY_EXCESS
+        ]
+        if excess_adjustments:
+            excess_pairs = sorted({(a.user_id, a.target_date) for a in excess_adjustments})
+            summaries_by_pair = await daily_summary_service.load_rows_by_user_dates(
+                db, excess_pairs
+            )
+            periods = sorted(
+                {(a.target_date.year, a.target_date.month) for a in excess_adjustments}
+            )
+            closed_periods = await async_payroll_repository.get_closed_periods(db, periods)
+
+            for adj in excess_adjustments:
+                summary = summaries_by_pair.get((adj.user_id, adj.target_date))
+                if summary is not None:
+                    worked_min: int | None = int(
+                        Decimal(str(summary.worked_minutes)).quantize(
+                            Decimal(1), rounding=ROUND_HALF_UP
+                        )
+                    )
+                    expected_min: int | None = int(
+                        Decimal(str(summary.expected_minutes)).quantize(
+                            Decimal(1), rounding=ROUND_HALF_UP
+                        )
+                    )
+                else:
+                    worked_min = None
+                    expected_min = None
+
+                adj._daily_excess_context = {  # type: ignore[attr-defined]
+                    "worked_minutes": worked_min,
+                    "expected_minutes": expected_min,
+                    "period_closed": (adj.target_date.year, adj.target_date.month) in closed_periods,
+                    "summary_excess_minutes": summary.excess_minutes if summary is not None else None,
+                    "summary_work_minutes": summary.work_excess_minutes if summary is not None else None,
+                    "summary_early_minutes": summary.early_return_minutes if summary is not None else None,
+                }
 
         return adjustments
 
@@ -128,43 +197,80 @@ class AdjustmentService:
     async def _validate_period_open(self, session: AsyncSession, target_date: date) -> None:
         await payroll_service.async_validate_period_open(session, target_date)
 
+    async def get_summary_by_user(
+            self,
+            db: AsyncSession | None = None,
+            *,
+            adjustment_type: AdjustmentType | None = None,
+            include_inactive: bool = False,
+    ) -> TeamAdjustmentSummaryResponse:
+        session = db if db is not None else self.db
+        assert session is not None
+        rows = await self.repo.get_summary_by_user(
+            session,
+            adjustment_type=adjustment_type,
+            include_inactive=include_inactive,
+        )
+        employees = [UserAdjustmentSummaryItem.model_validate(row) for row in rows]
+        return TeamAdjustmentSummaryResponse(
+            total_pending=sum(item.pending_count for item in employees),
+            total_history=sum(item.history_count for item in employees),
+            employees=employees,
+        )
+
     async def list_adjustments(
             self, current_user: User, scope: Literal["mine", "team"] = "mine",
             skip: int = 0, limit: int = 100, month: int | None = None,
             year: int | None = None, status: str | None = None,
             order_by: str = "created_at", order_direction: str = "desc",
+            user_id: int | None = None, adjustment_type: AdjustmentType | None = None,
     ) -> list[AdjustmentRequest]:
-        filters: dict[str, Any] = {"skip": skip, "limit": limit, "month": month, "year": year, "status": status,
-                   "order_by": order_by, "order_direction": order_direction}
+        filters: dict[str, Any] = {
+            "skip": skip,
+            "limit": limit,
+            "month": month,
+            "year": year,
+            "status": status,
+            "order_by": order_by,
+            "order_direction": order_direction,
+            "adjustment_type": adjustment_type,
+        }
         if scope == "mine":
             return await self.get_my_enriched(user_id=current_user.id, **filters)
         if scope != "team":
             raise DomainException(status_code=422, detail="Escopo de ajustes inválido.")
         if current_user.role not in (UserRole.MANAGER, UserRole.MAINTAINER):
             raise AdjustmentPermissionError("Acesso negado aos ajustes da equipe.")
-        return await self.get_all_enriched(**filters)
+        return await self.get_all_enriched(user_id=user_id, **filters)
 
     async def get_all_enriched(
             self, db: AsyncSession | None = None, skip: int = 0, limit: int = 100,
             month: int | None = None, year: int | None = None,
             status: str | None = None,
-            order_by: str = "created_at", order_direction: str = "desc"
+            order_by: str = "created_at", order_direction: str = "desc",
+            user_id: int | None = None, adjustment_type: AdjustmentType | None = None,
     ) -> list[AdjustmentRequest]:
         session = db if db is not None else self.db
         assert session is not None
-        adjustments = await self.repo.get_all(session, skip, limit, month, year, status, order_by, order_direction)
+        adjustments = await self.repo.get_all(
+            session, skip, limit, month, year, status, order_by, order_direction,
+            target_user_id=user_id, adjustment_type=adjustment_type,
+        )
         return await self._enrich_adjustments_with_records(session, adjustments)
 
     async def get_my_enriched(
             self, db: AsyncSession | None = None, user_id: int = 0, skip: int = 0, limit: int = 100,
             month: int | None = None, year: int | None = None,
             status: str | None = None,
-            order_by: str = "created_at", order_direction: str = "desc"
+            order_by: str = "created_at", order_direction: str = "desc",
+            adjustment_type: AdjustmentType | None = None,
     ) -> list[AdjustmentRequest]:
         session = db if db is not None else self.db
         assert session is not None
-        adjustments = await self.repo.get_all_by_user(session, user_id, skip, limit, month, year, status, order_by,
-                                                            order_direction)
+        adjustments = await self.repo.get_all_by_user(
+            session, user_id, skip, limit, month, year, status, order_by, order_direction,
+            adjustment_type=adjustment_type,
+        )
         return await self._enrich_adjustments_with_records(session, adjustments)
 
     @transactional
@@ -362,9 +468,15 @@ class AdjustmentService:
         await adjustment_action(request.adjustment_type).revert(db, request, manager_id)
 
     @transactional
-    async def revert_adjustment_status(self, db: AsyncSession | None = None, request_id: int = 0, manager_id: int = 0,
-                                       new_status: AdjustmentStatus | None = None,
-                                 comment: str = "") -> AdjustmentRequestResponse:
+    async def revert_adjustment_status(
+        self,
+        db: AsyncSession | None = None,
+        request_id: int = 0,
+        manager_id: int = 0,
+        new_status: AdjustmentStatus | None = None,
+        comment: str = "",
+        approved_amount_minutes: int | None = None,
+    ) -> AdjustmentRequestResponse:
         session = db if db is not None else self.db
         assert session is not None
         assert new_status is not None
@@ -381,6 +493,26 @@ class AdjustmentService:
             return await self._build_response(session, request)
         await self._validate_waiver_reactivation(session, request)
 
+        old_data = serialize_model(request)
+
+        if request.adjustment_type == AdjustmentType.DAILY_EXCESS:
+            if new_status == AdjustmentStatus.PENDING:
+                request.approved_amount_minutes = None
+            elif new_status == AdjustmentStatus.REJECTED:
+                request.approved_amount_minutes = 0
+            elif new_status == AdjustmentStatus.APPROVED:
+                if approved_amount_minutes is None:
+                    request.approved_amount_minutes = request.amount_minutes
+                elif approved_amount_minutes < 0:
+                    raise DomainException(
+                        status_code=422,
+                        detail="O tempo aprovado não pode ser negativo.",
+                    )
+                elif approved_amount_minutes > (request.amount_minutes or 0):
+                    raise ExcessApprovalLimitError()
+                else:
+                    request.approved_amount_minutes = approved_amount_minutes
+
         if old_status == AdjustmentStatus.APPROVED and new_status in [AdjustmentStatus.PENDING,
                                                                       AdjustmentStatus.REJECTED]:
             await self._revert_adjustment_action(session, request, manager_id)
@@ -391,7 +523,6 @@ class AdjustmentService:
                                                   AdjustmentType.DAILY_EXCESS]):
             await self._execute_adjustment_action(session, request, manager_id)
 
-        old_data = serialize_model(request)
         updated = await self.repo.update_status(session, request, new_status, manager_id, comment)
         await audit_service.async_log_change(
             session, manager_id, "REVERT_ADJUSTMENT",

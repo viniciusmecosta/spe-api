@@ -167,3 +167,68 @@ def test_create_daily_excess_adjustment_returns_none_when_no_excess(excess_servi
         has_lunch_rule=False,
     )
     assert excess_service._create_daily_excess_adjustment(10, date(2026, 8, 1), [], accounted) is None
+
+
+def test_create_daily_excess_adjustment_persists_structured_composition(excess_service):
+    tz = ZoneInfo("America/Sao_Paulo")
+    dt_exit = datetime(2026, 8, 1, 18, 40, tzinfo=tz)
+    r_exit = TimeRecord(id=2, user_id=10, record_datetime=dt_exit, record_type=RecordType.EXIT)
+    accounted = DailyAccountedResult(
+        raw_seconds=31200.0,
+        excess_work_seconds=1800.0,
+        excess_lunch_seconds=0.0,
+        early_return_seconds=600.0,
+        total_excess_seconds=2400.0,
+        approved_seconds=0.0,
+        accounted_seconds=28800.0,
+        has_schedule=True,
+        has_lunch_rule=True,
+    )
+
+    adj = excess_service._create_daily_excess_adjustment(10, date(2026, 8, 1), [r_exit], accounted)
+
+    assert adj is not None
+    assert adj.amount_minutes == 40
+    assert adj.work_excess_minutes == 30
+    assert adj.early_return_minutes == 10
+    assert adj.work_excess_minutes + adj.early_return_minutes == adj.amount_minutes
+    assert adj.reason_text == "Excedente automático detectado: 30min de jornada excedente, 10min de almoço adiantado"
+    assert adj.time == dt_exit.time()
+
+
+def test_create_daily_excess_adjustment_returns_none_when_seconds_round_to_zero(excess_service):
+    accounted = DailyAccountedResult(
+        raw_seconds=28820.0,
+        excess_work_seconds=20.0,
+        excess_lunch_seconds=0.0,
+        early_return_seconds=10.0,
+        total_excess_seconds=20.0,
+        approved_seconds=0.0,
+        accounted_seconds=28800.0,
+        has_schedule=True,
+        has_lunch_rule=True,
+    )
+
+    assert excess_service._create_daily_excess_adjustment(10, date(2026, 8, 1), [], accounted) is None
+
+
+def test_create_daily_excess_adjustment_uses_canonical_half_up_minutes(excess_service):
+    accounted = DailyAccountedResult(
+        raw_seconds=28890.0,
+        excess_work_seconds=90.0,
+        excess_lunch_seconds=0.0,
+        early_return_seconds=30.0,
+        total_excess_seconds=90.0,
+        approved_seconds=0.0,
+        accounted_seconds=28800.0,
+        has_schedule=True,
+        has_lunch_rule=True,
+    )
+
+    adj = excess_service._create_daily_excess_adjustment(10, date(2026, 8, 1), [], accounted)
+
+    assert adj is not None
+    assert adj.amount_minutes == 2
+    assert adj.early_return_minutes == 1
+    assert adj.work_excess_minutes == 1
+    assert adj.reason_text == "Excedente automático detectado: 1min de jornada excedente, 1min de almoço adiantado"

@@ -60,6 +60,8 @@ class AdjustmentRequest(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_by: Mapped[int | None] = mapped_column(Integer, ForeignKey(USERS_ID, ondelete=SET_NULL_ACTION), nullable=True)
     approved_amount_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    work_excess_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    early_return_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     applied_time_record_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("time_records.id", name="fk_adjustment_applied_record",
                                                        ondelete=SET_NULL_ACTION, use_alter=True), nullable=True)
 
@@ -89,6 +91,10 @@ class AdjustmentRequest(Base):
     @property
     def user_name(self):
         return self.user.name if self.user and self.user.name else "Desconhecido"
+
+    @property
+    def manager_name(self) -> str | None:
+        return self.manager.name if self.manager else None
 
 
 class AdjustmentAttachment(Base):

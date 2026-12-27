@@ -1,10 +1,20 @@
 from datetime import date, datetime, timedelta
 from datetime import time as dt_time
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    computed_field,
+    model_validator,
+)
 
+from app.features.adjustments.adjustment_models import hours_to_minutes
 from app.features.time_records.time_record_schemas import TimeRecordSimple
+from app.shared.daily_excess_composition import resolve_daily_excess_composition
 from app.shared.enums import AdjustmentStatus, AdjustmentType, RecordType
 from app.shared.timezone import to_app_timezone
 from app.shared.validation import BusinessDate
@@ -103,6 +113,7 @@ class AdjustmentRequestResponse(AdjustmentRequestBase):
     user_name: str
     status: AdjustmentStatus
     manager_id: int | None = None
+    manager_name: str | None = None
     manager_comment: str | None = None
     approved_amount_hours: float | None = None
     created_at: datetime
@@ -110,18 +121,52 @@ class AdjustmentRequestResponse(AdjustmentRequestBase):
     attachments: list[AdjustmentAttachmentResponse] = []
     time_records: list[TimeRecordSimple] = []
 
+    _work_excess_minutes: int | None = PrivateAttr(default=None)
+    _early_return_minutes: int | None = PrivateAttr(default=None)
+    _daily_excess_context: dict[str, Any] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _capture_daily_excess_context(
+        cls, value: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        instance = handler(value)
+        if isinstance(value, cls):
+            instance._work_excess_minutes = value._work_excess_minutes
+            instance._early_return_minutes = value._early_return_minutes
+            instance._daily_excess_context = (
+                dict(value._daily_excess_context)
+                if value._daily_excess_context is not None
+                else None
+            )
+            return instance
+
+        if isinstance(value, dict):
+            work_excess = value.get("work_excess_minutes")
+            early_return = value.get("early_return_minutes")
+            context = value.get("_daily_excess_context")
+        else:
+            work_excess = getattr(value, "work_excess_minutes", None)
+            early_return = getattr(value, "early_return_minutes", None)
+            context = getattr(value, "_daily_excess_context", None)
+
+        instance._work_excess_minutes = work_excess
+        instance._early_return_minutes = early_return
+        instance._daily_excess_context = dict(context) if isinstance(context, dict) else None
+        return instance
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def amount_minutes(self) -> int | None:
-        return round(self.amount_hours * 60) if self.amount_hours is not None else None
+        return hours_to_minutes(self.amount_hours)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def approved_amount_minutes(self) -> int | None:
-        return round(self.approved_amount_hours * 60) if self.approved_amount_hours is not None else None
+        return hours_to_minutes(self.approved_amount_hours)
 
     def _build_extra_time_info(self) -> dict:
-        extra_mins = round(self.amount_hours * 60) if self.amount_hours else 0
+        extra_mins = self.amount_minutes if self.amount_minutes else 0
         actual_time = self.time.strftime("%H:%M") if self.time else "--:--"
         expected = "--:--"
         if self.time and self.amount_hours:
@@ -135,12 +180,35 @@ class AdjustmentRequestResponse(AdjustmentRequestBase):
         }
 
     def _build_daily_excess_info(self) -> dict:
-        extra_mins = round(self.amount_hours * 60) if self.amount_hours else 0
-        approved_mins = round(self.approved_amount_hours * 60) if self.approved_amount_hours is not None else None
+        total_mins = self.amount_minutes
+        extra_mins = total_mins if total_mins is not None else 0
+        approved_mins = self.approved_amount_minutes
+        ctx = self._daily_excess_context or {}
+
+        if total_mins is None:
+            work_mins: int | None = None
+            early_mins: int | None = None
+        else:
+            work_mins, early_mins = resolve_daily_excess_composition(
+                total_minutes=total_mins,
+                primary_work_minutes=self._work_excess_minutes,
+                primary_early_minutes=self._early_return_minutes,
+                summary_excess_minutes=ctx.get("summary_excess_minutes"),
+                summary_work_minutes=ctx.get("summary_work_minutes"),
+                summary_early_minutes=ctx.get("summary_early_minutes"),
+                reason_text=self.reason_text,
+                prefer_summary=False,
+            )
+
         return {
             "tempo_excedente_minutos": extra_mins,
             "tempo_aprovado_minutos": approved_mins,
             "motivo": self.reason_text,
+            "jornada_excedente_minutos": work_mins,
+            "almoco_adiantado_minutos": early_mins,
+            "trabalhado_minutos": ctx.get("worked_minutes"),
+            "expediente_previsto_minutos": ctx.get("expected_minutes"),
+            "periodo_fechado": bool(ctx.get("period_closed", False)),
         }
 
     def _build_punch_info(self) -> dict:
@@ -167,3 +235,17 @@ class AdjustmentRequestResponse(AdjustmentRequestBase):
         return {}
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class UserAdjustmentSummaryItem(BaseModel):
+    user_id: int
+    user_name: str
+    pending_count: int
+    history_count: int
+    oldest_pending_date: date | None = None
+
+
+class TeamAdjustmentSummaryResponse(BaseModel):
+    total_pending: int
+    total_history: int
+    employees: list[UserAdjustmentSummaryItem]

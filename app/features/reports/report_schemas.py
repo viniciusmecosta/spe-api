@@ -57,6 +57,10 @@ class DailyExcessInfo(BaseModel):
     blocked_minutes: int = 0
     blocked_time: str = "00:00"
     blocked_hours: float = 0.0
+    work_excess_minutes: int = 0
+    work_excess_time: str = "00:00"
+    early_return_minutes: int = 0
+    early_return_time: str = "00:00"
 
 
 class DailyReportItem(BaseModel):
