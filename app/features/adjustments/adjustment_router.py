@@ -17,11 +17,12 @@ from app.features.adjustments.adjustment_schemas import (
     AdjustmentRequestResponse,
     AdjustmentReviewRequest,
     AdjustmentWaiverCreate,
+    TeamAdjustmentSummaryResponse,
 )
 from app.features.adjustments.adjustment_service import AdjustmentService
 from app.features.users.user_models import User
 from app.shared import deps
-from app.shared.enums import AdjustmentStatus
+from app.shared.enums import AdjustmentStatus, AdjustmentType
 from app.shared.openapi_responses import (
     BAD_REQUEST_RESPONSE,
     CRUD_RESPONSES,
@@ -58,6 +59,23 @@ async def waive_absence_admin(
         current_user: Annotated[User, Depends(deps.get_current_manager)],
 ) -> AdjustmentRequestResponse:
     return await service.create_manager_waiver(waiver_in=waiver_in, manager_id=current_user.id)
+
+
+@router.get(
+    "/summary-by-user",
+    response_model=TeamAdjustmentSummaryResponse,
+    responses={**FORBIDDEN_RESPONSE},
+)
+async def read_adjustments_summary_by_user(
+        service: Annotated[AdjustmentService, Depends()],
+        current_user: Annotated[User, Depends(deps.get_current_manager)],
+        adjustment_type: AdjustmentType | None = None,
+        include_inactive: bool = False,
+) -> TeamAdjustmentSummaryResponse:
+    return await service.get_summary_by_user(
+        adjustment_type=adjustment_type,
+        include_inactive=include_inactive,
+    )
 
 
 @router.post(
@@ -106,10 +124,13 @@ async def read_adjustments(
         status: Annotated[str | None, Query(pattern="^(?i)(PENDING|APPROVED|REJECTED|NOT_PENDING)$")] = None,
         order_by: Annotated[str, Query(pattern="^(created_at|target_date)$")] = "created_at",
         order_direction: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
+        user_id: Annotated[int | None, Query(ge=1)] = None,
+        adjustment_type: AdjustmentType | None = None,
 ) -> list[AdjustmentRequestResponse]:
     return await service.list_adjustments(
         current_user=current_user, scope=scope, skip=skip, limit=limit,
         month=month, year=year, status=status, order_by=order_by, order_direction=order_direction,
+        user_id=user_id, adjustment_type=adjustment_type,
     )
 
 
@@ -150,7 +171,12 @@ async def admin_revert_adjustment_status(
         comment: Annotated[str, Body(..., embed=True)],
         service: Annotated[AdjustmentService, Depends()],
         current_user: Annotated[User, Depends(deps.get_current_maintainer)],
+        approved_amount_minutes: Annotated[int | None, Body(embed=True, ge=0)] = None,
 ) -> AdjustmentRequestResponse:
     return await service.revert_adjustment_status(
-        request_id=id, manager_id=current_user.id, new_status=status, comment=comment
+        request_id=id,
+        manager_id=current_user.id,
+        new_status=status,
+        comment=comment,
+        approved_amount_minutes=approved_amount_minutes,
     )

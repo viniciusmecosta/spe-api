@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -6,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.features.adjustments.adjustment_models import AdjustmentRequest
 from app.features.daily_summaries.daily_summary_events import (
+    RELEVANT_FIELDS,
     _after_commit,
     _after_rollback,
     recalculate_changed_days,
@@ -24,6 +26,7 @@ from app.features.time_records.time_record_models import TimeRecord
 from app.features.users.user_models import UserWorkScheduleConfig
 from app.shared.enums import AdjustmentStatus, AdjustmentType, RecordType
 from app.shared.time_calculation_service import (
+    DailyAccountedResult,
     DailyTimeResult,
     PeriodTimeResult,
 )
@@ -694,3 +697,203 @@ def test_invalidated_excess_audit_records_id_and_minutes(status, approved, expec
         "excess_minutes": 60, "authorized_excess_minutes": expected,
     }
     assert audit.new_data == {"reason": "SCHEDULE_CHANGED", "recalculated_minutes": 90}
+
+
+def test_relevant_fields_include_composition_columns():
+    assert "work_excess_minutes" in RELEVANT_FIELDS[AdjustmentRequest]
+    assert "early_return_minutes" in RELEVANT_FIELDS[AdjustmentRequest]
+
+
+def test_from_legacy_period_uses_daily_accounted_result_with_exact_decimal_composition():
+    day = date(2026, 5, 11)
+    result = _make_period_result(
+        day=day,
+        gross_seconds=31230.0,
+        accounted_seconds=28800.0,
+        expected_seconds=28800.0,
+        excess_seconds=9999.0,
+        approved_excess_seconds=9999.0,
+        missing_seconds=0.0,
+        waiver_seconds=0.0,
+    )
+    result.daily_accounted_results[day] = DailyAccountedResult(
+        raw_seconds=31230.0,
+        excess_work_seconds=1810.0,
+        excess_lunch_seconds=0.0,
+        early_return_seconds=620.0,
+        total_excess_seconds=2430.0,
+        approved_seconds=600.0,
+        accounted_seconds=28800.0,
+        has_schedule=True,
+        has_lunch_rule=True,
+    )
+
+    values = from_legacy_period(day, result)
+
+    assert values.excess_minutes == Decimal("40.500000")
+    assert values.authorized_excess_minutes == Decimal("10.000000")
+    assert values.work_excess_minutes + values.early_return_minutes == values.excess_minutes
+    assert values.early_return_minutes == Decimal("10.333333")
+    assert values.work_excess_minutes == Decimal("30.166667")
+
+
+def test_from_legacy_period_clamps_rounding_only_when_approved_lte_total():
+    day = date(2026, 5, 11)
+    result = _make_period_result(
+        day=day,
+        gross_seconds=28900.0,
+        accounted_seconds=28900.0,
+        expected_seconds=28800.0,
+        excess_seconds=100.0,
+        approved_excess_seconds=100.0,
+        missing_seconds=0.0,
+        waiver_seconds=0.0,
+    )
+    values = from_legacy_period(day, result)
+    assert values.authorized_excess_minutes == values.excess_minutes
+    assert values.work_excess_minutes + values.early_return_minutes == values.excess_minutes
+
+
+@pytest.mark.asyncio
+async def test_build_period_reconstructs_composition_and_flags_legacy_rows():
+    day_ok = date(2026, 5, 11)
+    day_legacy = date(2026, 5, 12)
+    day_empty = date(2026, 5, 13)
+    summaries = {
+        day_ok: DailySummary(
+            user_id=1,
+            apuration_date=day_ok,
+            worked_minutes=Decimal("520.500000"),
+            accounted_minutes=Decimal("480.000000"),
+            expected_minutes=Decimal("480.000000"),
+            excess_minutes=Decimal("40.500000"),
+            authorized_excess_minutes=Decimal("0.000000"),
+            missing_minutes=Decimal("0.000000"),
+            waiver_minutes=Decimal("0.000000"),
+            work_excess_minutes=Decimal("30.250000"),
+            early_return_minutes=Decimal("10.250000"),
+        ),
+        day_legacy: DailySummary(
+            user_id=1,
+            apuration_date=day_legacy,
+            worked_minutes=Decimal("520.000000"),
+            accounted_minutes=Decimal("480.000000"),
+            expected_minutes=Decimal("480.000000"),
+            excess_minutes=Decimal("40.000000"),
+            authorized_excess_minutes=Decimal("0.000000"),
+            missing_minutes=Decimal("0.000000"),
+            waiver_minutes=Decimal("0.000000"),
+            work_excess_minutes=Decimal("0.000000"),
+            early_return_minutes=Decimal("0.000000"),
+        ),
+    }
+
+    result = await DailySummaryService().build_period(
+        MagicMock(), 1, day_ok, day_empty, [], [], [], [], summaries=summaries
+    )
+
+    acc_ok = result.daily_accounted_results[day_ok]
+    assert acc_ok.has_composition is True
+    assert acc_ok.total_excess_seconds == pytest.approx(2430.0)
+    assert acc_ok.excess_work_seconds == pytest.approx(1815.0)
+    assert acc_ok.early_return_seconds == pytest.approx(615.0)
+
+    acc_legacy = result.daily_accounted_results[day_legacy]
+    assert acc_legacy.has_composition is False
+    assert acc_legacy.total_excess_seconds == pytest.approx(2400.0)
+    assert acc_legacy.excess_work_seconds == 0.0
+    assert acc_legacy.early_return_seconds == 0.0
+
+    acc_empty = result.daily_accounted_results[day_empty]
+    assert acc_empty.has_composition is True
+    assert acc_empty.excess_work_seconds == 0.0
+    assert acc_empty.early_return_seconds == 0.0
+
+
+@pytest.mark.parametrize("status", [AdjustmentStatus.APPROVED, AdjustmentStatus.PENDING])
+def test_refresh_excess_updates_composition_in_place_without_invalidating(status, mocker):
+    day = date(2026, 5, 11)
+    service = DailySummaryService()
+    adj = AdjustmentRequest(
+        id=99,
+        user_id=1,
+        target_date=day,
+        adjustment_type=AdjustmentType.DAILY_EXCESS,
+        status=status,
+        amount_minutes=40,
+        approved_amount_minutes=20 if status == AdjustmentStatus.APPROVED else None,
+        work_excess_minutes=30,
+        early_return_minutes=10,
+        reason_text="Excedente automático detectado: 30min de jornada excedente, 10min de almoço adiantado",
+    )
+    period = _make_period_result(day, 31200, 28800, 28800, 2400, 0, 0, 0)
+    period.daily_accounted_results[day] = DailyAccountedResult(
+        raw_seconds=31200.0,
+        excess_work_seconds=1500.0,
+        excess_lunch_seconds=0.0,
+        early_return_seconds=900.0,
+        total_excess_seconds=2400.0,
+        approved_seconds=1200.0 if status == AdjustmentStatus.APPROVED else 0.0,
+        accounted_seconds=28800.0,
+        has_schedule=True,
+        has_lunch_rule=True,
+    )
+    session = MagicMock(spec=Session)
+    evaluate = mocker.patch(
+        "app.features.daily_summaries.daily_summary_service.daily_excess_service.evaluate_user_day_sync"
+    )
+
+    out_adjs, out_period = service._refresh_excess(
+        session, 1, day, [], [], [], [adj], period
+    )
+
+    assert adj.deleted_at is None
+    assert adj.status == status
+    assert adj.amount_minutes == 40
+    assert adj.work_excess_minutes == 25
+    assert adj.early_return_minutes == 15
+    assert adj.reason_text == "Excedente automático detectado: 25min de jornada excedente, 15min de almoço adiantado"
+    assert len(out_adjs) == 1
+    assert out_period is period
+    session.add.assert_not_called()
+    session.flush.assert_called_once()
+    evaluate.assert_not_called()
+
+
+def test_excess_is_current_supports_2_and_4_arguments():
+    adj = AdjustmentRequest(
+        user_id=1,
+        target_date=date(2026, 5, 11),
+        adjustment_type=AdjustmentType.DAILY_EXCESS,
+        status=AdjustmentStatus.PENDING,
+        amount_minutes=40,
+        work_excess_minutes=30,
+        early_return_minutes=10,
+    )
+    assert DailySummaryService._excess_is_current([adj], 40) is True
+    assert DailySummaryService._excess_is_current([adj], 40, 30, 10) is True
+    assert DailySummaryService._excess_is_current([adj], 40, 25, 15) is False
+    assert DailySummaryService._excess_is_current([], 0) is True
+
+
+@pytest.mark.asyncio
+async def test_load_rows_by_user_dates_empty_and_batched():
+    service = DailySummaryService()
+    session = AsyncMock()
+    assert await service.load_rows_by_user_dates(session, []) == {}
+    session.scalars.assert_not_called()
+
+    row_a = DailySummary(user_id=1, apuration_date=date(2026, 5, 1))
+    row_b = DailySummary(user_id=2, apuration_date=date(2026, 5, 2))
+    scalars_mock = MagicMock()
+    scalars_mock.all.return_value = [row_a, row_b]
+    session.scalars.return_value = scalars_mock
+
+    pairs = [(1, date(2026, 5, 1)), (2, date(2026, 5, 2)), (1, date(2026, 5, 1))]
+    loaded = await service.load_rows_by_user_dates(session, pairs)
+
+    session.scalars.assert_awaited_once()
+    assert loaded == {
+        (1, date(2026, 5, 1)): row_a,
+        (2, date(2026, 5, 2)): row_b,
+    }

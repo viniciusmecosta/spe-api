@@ -1,15 +1,19 @@
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.database.payroll_lock import lock_payroll_periods
 from app.database.session import AsyncSessionLocal
-from app.features.adjustments.adjustment_models import AdjustmentRequest
+from app.features.adjustments.adjustment_models import (
+    AdjustmentRequest,
+    hours_to_minutes,
+)
 from app.features.daily_summaries.daily_summary_exceptions import (
     DailySummaryUnavailableError,
 )
@@ -24,6 +28,13 @@ from app.features.system.system_models import AuditLog
 from app.features.time_records.time_record_formatters import format_daily_records
 from app.features.time_records.time_record_models import TimeRecord
 from app.features.users.user_models import User
+from app.shared.daily_excess_composition import (
+    QUANT_6,
+    build_daily_excess_reason_text,
+    is_valid_structured_decimal,
+    split_excess_decimal,
+    split_excess_minutes,
+)
 from app.shared.daily_excess_service import daily_excess_service
 from app.shared.enums import AdjustmentStatus, AdjustmentType
 from app.shared.time_calculation_service import (
@@ -37,14 +48,38 @@ from app.shared.work_schedule_time import minutes_to_seconds, schedule_expected_
 
 def from_legacy_period(day: date, result: PeriodTimeResult) -> DaySummaryValues:
     daily = result.daily_results[day]
+    accounted = result.daily_accounted_results.get(day)
+    total_excess_sec = (
+        accounted.total_excess_seconds
+        if accounted is not None
+        else result.total_excess_seconds
+    )
+    early_return_sec = accounted.early_return_seconds if accounted is not None else 0.0
+    approved_sec = (
+        accounted.approved_seconds
+        if accounted is not None
+        else result.total_approved_excess_seconds
+    )
+    if total_excess_sec < 0 or early_return_sec < 0 or approved_sec < 0:
+        raise ValueError(f"Negative apuration value for {day}")
+
+    comp = split_excess_decimal(total_excess_sec, early_return_sec)
+    authorized_excess_minutes = (
+        Decimal(str(approved_sec)) / Decimal(60)
+    ).quantize(QUANT_6, rounding=ROUND_HALF_UP)
+    if Decimal(str(approved_sec)) <= Decimal(str(total_excess_sec)):
+        authorized_excess_minutes = min(authorized_excess_minutes, comp.excess_minutes)
+
     values = DaySummaryValues(
         worked_minutes=daily.gross_worked_seconds / 60,
         accounted_minutes=result.total_accounted_seconds / 60,
         expected_minutes=result.daily_expected_seconds[day] / 60,
-        excess_minutes=result.total_excess_seconds / 60,
-        authorized_excess_minutes=result.total_approved_excess_seconds / 60,
+        excess_minutes=comp.excess_minutes,
+        authorized_excess_minutes=authorized_excess_minutes,
         missing_minutes=daily.missing_seconds / 60,
         waiver_minutes=daily.waiver_seconds / 60,
+        work_excess_minutes=comp.work_excess_minutes,
+        early_return_minutes=comp.early_return_minutes,
     )
     if any(value < 0 for value in vars(values).values()):
         raise ValueError(f"Negative apuration value for {day}")
@@ -68,6 +103,18 @@ class DailySummaryService:
         for row in (await session.scalars(statement)).all():
             rows[row.user_id][row.apuration_date] = row
         return rows
+
+    async def load_rows_by_user_dates(
+        self, session: Any, pairs: list[tuple[int, date]]
+    ) -> dict[tuple[int, date], DailySummary]:
+        if not pairs:
+            return {}
+        unique_pairs = list(dict.fromkeys(pairs))
+        statement = select(DailySummary).where(
+            tuple_(DailySummary.user_id, DailySummary.apuration_date).in_(unique_pairs)
+        ).execution_options(populate_existing=True)
+        rows = (await session.scalars(statement)).all()
+        return {(row.user_id, row.apuration_date): row for row in rows}
 
     async def _load_period_rows(
         self, session: Any, user_id: int, first: date, last: date
@@ -135,16 +182,37 @@ class DailySummaryService:
             punches=punches,
             punch_blocks=blocks,
         )
+        if row is not None:
+            row_work = getattr(row, "work_excess_minutes", None)
+            row_early = getattr(row, "early_return_minutes", None)
+            total_excess_sec = float(Decimal(str(row.excess_minutes)) * Decimal(60))
+            approved_sec = minutes_to_seconds(row.authorized_excess_minutes)
+            if is_valid_structured_decimal(row_work, row_early, row.excess_minutes):
+                excess_work_sec = float(Decimal(str(row_work)) * Decimal(60))
+                early_return_sec = float(Decimal(str(row_early)) * Decimal(60))
+                has_composition = True
+            else:
+                excess_work_sec = 0.0
+                early_return_sec = 0.0
+                has_composition = False
+        else:
+            total_excess_sec = 0.0
+            approved_sec = 0.0
+            excess_work_sec = 0.0
+            early_return_sec = 0.0
+            has_composition = True
+
         accounted_result = DailyAccountedResult(
             raw_seconds=gross - waiver,
-            excess_work_seconds=0,
+            excess_work_seconds=excess_work_sec,
             excess_lunch_seconds=0,
-            early_return_seconds=0,
-            total_excess_seconds=minutes_to_seconds(row.excess_minutes) if row is not None else 0,
-            approved_seconds=minutes_to_seconds(row.authorized_excess_minutes) if row is not None else 0,
+            early_return_seconds=early_return_sec,
+            total_excess_seconds=total_excess_sec,
+            approved_seconds=approved_sec,
             accounted_seconds=net,
             has_schedule=expected > 0,
             has_lunch_rule=False,
+            has_composition=has_composition,
         )
         approved_waiver = next((
             adjustment for adjustment in day_adjustments
@@ -153,8 +221,8 @@ class DailySummaryService:
         ), None)
         totals = (
             net, gross, expected, waiver, unapproved, extra, missing,
-            minutes_to_seconds(row.excess_minutes) if row is not None else 0,
-            minutes_to_seconds(row.authorized_excess_minutes) if row is not None else 0,
+            total_excess_sec,
+            approved_sec,
         )
         return daily_result, accounted_result, expected, is_holiday, approved_waiver, totals
 
@@ -213,23 +281,52 @@ class DailySummaryService:
             ))
 
     @staticmethod
-    def _excess_is_current(existing_excess, current_minutes: int) -> bool:
-        return (
-            len(existing_excess) == 1
-            and round((existing_excess[0].amount_hours or 0) * 60) == current_minutes
-        ) or (not existing_excess and current_minutes == 0)
+    def _adjustment_total_minutes(adjustment: AdjustmentRequest) -> int:
+        if adjustment.amount_minutes is not None:
+            return int(adjustment.amount_minutes)
+        return hours_to_minutes(adjustment.amount_hours) or 0
+
+    @staticmethod
+    def _excess_is_current(
+        existing_excess: list[AdjustmentRequest],
+        current_minutes: int,
+        current_work_minutes: int | None = None,
+        current_early_minutes: int | None = None,
+    ) -> bool:
+        if not existing_excess and current_minutes == 0:
+            return True
+        if len(existing_excess) != 1:
+            return False
+        adj = existing_excess[0]
+        if DailySummaryService._adjustment_total_minutes(adj) != current_minutes:
+            return False
+        if current_work_minutes is not None and current_early_minutes is not None:
+            return (
+                adj.work_excess_minutes == current_work_minutes
+                and adj.early_return_minutes == current_early_minutes
+            )
+        return True
 
     def _refresh_excess(self, session, user_id, day, records, holidays,
                               historical_schedules, adjustments, period):
+        accounted = period.daily_accounted_results.get(day)
+        total_excess_sec = (
+            accounted.total_excess_seconds
+            if accounted is not None
+            else period.total_excess_seconds
+        )
+        early_return_sec = accounted.early_return_seconds if accounted is not None else 0.0
+        comp = split_excess_minutes(total_excess_sec, early_return_sec)
+        current_minutes = comp.total_minutes
+
         reviewed = [
             adjustment for adjustment in adjustments
             if adjustment.adjustment_type == AdjustmentType.DAILY_EXCESS
             and adjustment.status in (AdjustmentStatus.APPROVED, AdjustmentStatus.REJECTED)
         ]
-        current_minutes = round(period.total_excess_seconds / 60)
         changed_reviewed_value = (
             reviewed
-            and round((reviewed[0].amount_hours or 0) * 60) != current_minutes
+            and self._adjustment_total_minutes(reviewed[0]) != current_minutes
         )
         if changed_reviewed_value:
             for adjustment in reviewed:
@@ -244,7 +341,26 @@ class DailySummaryService:
             if adjustment.adjustment_type == AdjustmentType.DAILY_EXCESS
             and adjustment.deleted_at is None
         ]
-        if self._excess_is_current(existing_excess, current_minutes):
+        if self._excess_is_current(
+            existing_excess,
+            current_minutes,
+            comp.work_excess_minutes,
+            comp.early_return_minutes,
+        ):
+            return adjustments, period
+
+        if (
+            len(existing_excess) == 1
+            and current_minutes > 0
+            and self._adjustment_total_minutes(existing_excess[0]) == current_minutes
+        ):
+            target = existing_excess[0]
+            target.work_excess_minutes = comp.work_excess_minutes
+            target.early_return_minutes = comp.early_return_minutes
+            target.reason_text = build_daily_excess_reason_text(
+                comp.work_excess_minutes, comp.early_return_minutes
+            )
+            session.flush()
             return adjustments, period
         daily_excess_service.evaluate_user_day_sync(session, user_id, day)
         session.flush()

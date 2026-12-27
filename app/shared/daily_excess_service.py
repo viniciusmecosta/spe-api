@@ -11,6 +11,10 @@ from app.features.holidays.holiday_models import Holiday
 from app.features.payroll.payroll_models import PayrollClosure
 from app.features.time_records.time_record_models import TimeRecord
 from app.features.users.user_models import UserWorkScheduleConfig
+from app.shared.daily_excess_composition import (
+    build_daily_excess_reason_text,
+    split_excess_minutes,
+)
 from app.shared.enums import (
     AdjustmentStatus,
     AdjustmentType,
@@ -33,29 +37,30 @@ class DailyExcessService:
     ) -> AdjustmentRequest | None:
         if accounted.total_excess_seconds <= 0:
             return None
+        comp = split_excess_minutes(
+            accounted.total_excess_seconds,
+            accounted.early_return_seconds,
+        )
+        if comp.total_minutes <= 0:
+            return None
+
         last_exit = next(
             (r for r in reversed(day_records) if r.record_type == RecordType.EXIT),
             None
         )
         exit_time = last_exit.record_datetime.time() if last_exit else None
 
-        excess_mins_early = round(min(accounted.total_excess_seconds, accounted.early_return_seconds) / 60)
-        excess_mins_work = round(accounted.total_excess_seconds / 60) - excess_mins_early
-        parts = []
-        if excess_mins_work > 0:
-            parts.append(f"{excess_mins_work}min de jornada excedente")
-        if excess_mins_early > 0:
-            parts.append(f"{excess_mins_early}min de almoço adiantado")
-        reason = "Excedente automático detectado: " + ", ".join(parts)
-        amount_hours = round(accounted.total_excess_seconds / 3600.0, 4)
-
         return AdjustmentRequest(
             user_id=user_id,
             adjustment_type=AdjustmentType.DAILY_EXCESS,
             target_date=target_date,
             time=exit_time,
-            amount_hours=amount_hours,
-            reason_text=reason,
+            amount_minutes=comp.total_minutes,
+            work_excess_minutes=comp.work_excess_minutes,
+            early_return_minutes=comp.early_return_minutes,
+            reason_text=build_daily_excess_reason_text(
+                comp.work_excess_minutes, comp.early_return_minutes
+            ),
             status=AdjustmentStatus.PENDING,
         )
 

@@ -62,6 +62,7 @@ class DailyAccountedResult:
     accounted_seconds: float
     has_schedule: bool
     has_lunch_rule: bool
+    has_composition: bool = True
 
 
 @dataclass

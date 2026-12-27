@@ -82,6 +82,20 @@ class AsyncPayrollRepository(AsyncBaseRepository[PayrollClosure, Any, Any]):
     async def get_first_closed_in_range(self, db: AsyncSession, first: date, last: date) -> PayrollClosure | None:
         return (await db.scalars(_closed_period_statement(first, last))).first()
 
+    async def get_closed_periods(
+        self, db: AsyncSession, periods: list[tuple[int, int]]
+    ) -> set[tuple[int, int]]:
+        if not periods:
+            return set()
+        unique_periods = list(dict.fromkeys((int(y), int(m)) for y, m in periods))
+        stmt = select(PayrollClosure.year, PayrollClosure.month).where(
+            PayrollClosure.is_closed.is_(True),
+            PayrollClosure.deleted_at.is_(None),
+            tuple_(PayrollClosure.year, PayrollClosure.month).in_(unique_periods),
+        )
+        rows = (await db.execute(stmt)).all()
+        return {(int(y), int(m)) for y, m in rows}
+
     async def get_all(self, db: AsyncSession, year: int | None = None) -> list[PayrollClosure]:
         stmt = select(PayrollClosure).where(PayrollClosure.deleted_at.is_(None))
         if year:

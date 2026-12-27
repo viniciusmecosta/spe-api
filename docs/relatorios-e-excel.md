@@ -40,6 +40,20 @@ O [`OperationalExportService`](../app/features/reports/operational_export_servic
 2. `kind=jornada`:
    - Exige `user_id` e exporta o relatório detalhado da jornada diária e os totalizadores do funcionário no mês.
 
+## Composição de excedente diário (`DailyExcessInfo`)
+
+Os objetos de excedente diário (`excess` e `daily_excess`) retornados no histórico (`GET /api/v1/reports/history`), no relatório detalhado (`GET /api/v1/reports/user/{user_id}`) e na exportação operacional `kind=jornada` (`GET /api/v1/reports/operational-export?kind=jornada`) expõem a decomposição do excedente em quatro campos:
+
+- `work_excess_minutes` (`int`): minutos inteiros de jornada excedente.
+- `work_excess_time` (`str`): duração formatada em `HH:MM` sem sinal.
+- `early_return_minutes` (`int`): minutos inteiros de almoço adiantado (retorno antecipado).
+- `early_return_time` (`str`): duração formatada em `HH:MM` sem sinal.
+
+Comportamento e consistência:
+
+- Após aprovação parcial de um `DAILY_EXCESS`, os componentes originais de composição permanecem preservados (alinhados à Gestão de Ajustes); apenas os campos `approved_*` e `unapproved_*` (e `blocked_*`) refletem a fração aprovada.
+- Para registros legados ou ambíguos cuja composição não possa ser determinada a partir das colunas estruturadas nem do `reason_text`, os relatórios aplicam fallback para `0` e `"00:00"` (diferentemente da API de ajustes, que retorna `null`). Detalhes da regra de divisão e fallback em [`ajustes-minutos.md`](ajustes-minutos.md).
+
 ## Verificação de documentos
 
 Arquivos PDF, Excel e JSON recém-gerados recebem uma assinatura HMAC-SHA256 sobre o conteúdo integral. Gestores e mantenedores podem enviar PDF e Excel de até 25 MiB ou JSON de até 256 MiB por `POST /api/v1/documents/verify`, no campo multipart `file`; a resposta informa `authentic` e `reason`. JSONs maiores que 256 MiB não são aceitos para verificação. Uma assinatura válida indica que o arquivo permanece intacto e foi emitido por uma instalação com a mesma chave; ela não garante que os dados de origem sejam corretos e não é uma assinatura ICP-Brasil.

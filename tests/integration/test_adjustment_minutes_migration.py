@@ -25,7 +25,7 @@ def test_minutes_migration_rounds_and_downgrades(pg_url):
             "INSERT INTO audit_logs (action, entity, new_data, timestamp) "
             "VALUES ('CREATE', 'USER_WORK_SCHEDULE_BULK', %s, now())", (Json(audit_data),),
         )
-    command.upgrade(config, 'head')
+    command.upgrade(config, '013')
     with psycopg2.connect(url) as connection, connection.cursor() as cursor:
         cursor.execute('SELECT version_num FROM alembic_version')
         assert cursor.fetchone() == ('013',)

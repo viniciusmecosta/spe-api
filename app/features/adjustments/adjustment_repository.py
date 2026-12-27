@@ -1,9 +1,10 @@
 from datetime import date
 from typing import Any
 
-from sqlalchemy import and_, delete, desc, exists, extract, func, select
+from sqlalchemy import and_, case, delete, desc, exists, extract, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.database.repository import AsyncBaseRepository
 from app.database.unit_of_work import persist_changes
@@ -13,7 +14,8 @@ from app.features.adjustments.adjustment_models import (
     get_local_time,
 )
 from app.features.adjustments.adjustment_schemas import AdjustmentRequestCreate
-from app.shared.enums import AdjustmentStatus, AdjustmentType
+from app.features.users.user_models import User
+from app.shared.enums import AdjustmentStatus, AdjustmentType, UserRole
 
 
 def _build_adjustment_model(obj_in: AdjustmentRequestCreate, user_id: int | None = None) -> AdjustmentRequest:
@@ -32,6 +34,8 @@ def _build_adjustment_model(obj_in: AdjustmentRequestCreate, user_id: int | None
 def _build_adjustments_stmt(
     *,
     user_id: int | None = None,
+    hide_pending_daily_excess: bool = False,
+    adjustment_type: AdjustmentType | None = None,
     skip: int = 0,
     limit: int = 100,
     month: int | None = None,
@@ -50,13 +54,16 @@ def _build_adjustments_stmt(
         .where(AdjustmentRequest.deleted_at.is_(None))
     )
     if user_id is not None:
+        stmt = stmt.where(AdjustmentRequest.user_id == user_id)
+    if hide_pending_daily_excess:
         stmt = stmt.where(
-            AdjustmentRequest.user_id == user_id,
             ~and_(
                 AdjustmentRequest.adjustment_type == AdjustmentType.DAILY_EXCESS,
                 AdjustmentRequest.status == AdjustmentStatus.PENDING,
-            ),
+            )
         )
+    if adjustment_type is not None:
+        stmt = stmt.where(AdjustmentRequest.adjustment_type == adjustment_type)
     if month and year:
         stmt = stmt.where(
             func.extract("month", AdjustmentRequest.target_date) == month,
@@ -134,9 +141,12 @@ class AsyncAdjustmentRepository(AsyncBaseRepository[AdjustmentRequest, Adjustmen
         status: str | None = None,
         order_by: str = "created_at",
         order_direction: str = "desc",
+        adjustment_type: AdjustmentType | None = None,
     ) -> list[AdjustmentRequest]:
         stmt = _build_adjustments_stmt(
             user_id=user_id,
+            hide_pending_daily_excess=True,
+            adjustment_type=adjustment_type,
             skip=skip,
             limit=limit,
             month=month,
@@ -158,8 +168,13 @@ class AsyncAdjustmentRepository(AsyncBaseRepository[AdjustmentRequest, Adjustmen
         status: str | None = None,
         order_by: str = "created_at",
         order_direction: str = "desc",
+        target_user_id: int | None = None,
+        adjustment_type: AdjustmentType | None = None,
     ) -> list[AdjustmentRequest]:
         stmt = _build_adjustments_stmt(
+            user_id=target_user_id,
+            hide_pending_daily_excess=False,
+            adjustment_type=adjustment_type,
             skip=skip,
             limit=limit,
             month=month,
@@ -170,6 +185,77 @@ class AsyncAdjustmentRepository(AsyncBaseRepository[AdjustmentRequest, Adjustmen
         )
         result = await db.scalars(stmt)
         return list(result.all())
+
+    async def get_summary_by_user(
+        self,
+        db: AsyncSession,
+        *,
+        adjustment_type: AdjustmentType | None = None,
+        include_inactive: bool = False,
+    ) -> list[dict[str, Any]]:
+        subq_conditions: list[ColumnElement[bool]] = [AdjustmentRequest.deleted_at.is_(None)]
+        if adjustment_type is not None:
+            subq_conditions.append(AdjustmentRequest.adjustment_type == adjustment_type)
+
+        agg_subq = (
+            select(
+                AdjustmentRequest.user_id.label("user_id"),
+                func.sum(
+                    case((AdjustmentRequest.status == AdjustmentStatus.PENDING, 1), else_=0)
+                ).label("pending_count"),
+                func.sum(
+                    case((AdjustmentRequest.status != AdjustmentStatus.PENDING, 1), else_=0)
+                ).label("history_count"),
+                func.min(
+                    case(
+                        (AdjustmentRequest.status == AdjustmentStatus.PENDING, AdjustmentRequest.target_date),
+                        else_=None,
+                    )
+                ).label("oldest_pending_date"),
+            )
+            .where(*subq_conditions)
+            .group_by(AdjustmentRequest.user_id)
+            .subquery()
+        )
+
+        pending_col = func.coalesce(agg_subq.c.pending_count, 0)
+        history_col = func.coalesce(agg_subq.c.history_count, 0)
+        oldest_col = agg_subq.c.oldest_pending_date
+        user_name_col = func.coalesce(User.name, "Desconhecido")
+
+        stmt = (
+            select(
+                User.id.label("user_id"),
+                user_name_col.label("user_name"),
+                pending_col.label("pending_count"),
+                history_col.label("history_count"),
+                oldest_col.label("oldest_pending_date"),
+            )
+            .outerjoin(agg_subq, agg_subq.c.user_id == User.id)
+            .where(User.role == UserRole.EMPLOYEE)
+        )
+
+        if not include_inactive:
+            stmt = stmt.where(or_(User.is_active.is_(True), pending_col > 0))
+
+        stmt = stmt.order_by(
+            pending_col.desc(),
+            oldest_col.asc().nullslast(),
+            user_name_col.asc(),
+            User.id.asc(),
+        )
+
+        rows = (await db.execute(stmt)).mappings().all()
+        return [
+            {
+                "user_id": int(row["user_id"]),
+                "user_name": row["user_name"],
+                "pending_count": int(row["pending_count"]),
+                "history_count": int(row["history_count"]),
+                "oldest_pending_date": row["oldest_pending_date"],
+            }
+            for row in rows
+        ]
 
     async def count_pending(self, db: AsyncSession, from_date: date | None = None) -> int:
         stmt = (
