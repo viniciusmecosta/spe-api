@@ -112,9 +112,11 @@ async def test_enrich_adjustments_with_records(async_db_mock):
     adj2 = make_adjustment(id=2, user_id=1, target_date=date(2023, 10, 2))
 
     tr1 = TimeRecord(user_id=1, record_datetime=datetime(2023, 10, 1, 8, 0))
-    mock_scalars = MagicMock()
-    mock_scalars.all.return_value = [tr1]
-    async_db_mock.scalars.return_value = mock_scalars
+    mock_records = MagicMock()
+    mock_records.all.return_value = [tr1]
+    mock_schedules = MagicMock()
+    mock_schedules.all.return_value = []
+    async_db_mock.scalars.side_effect = [mock_records, mock_schedules]
 
     res = await adjustment_service._enrich_adjustments_with_records(async_db_mock, [adj1, adj2])
     assert len(res) == 2
@@ -130,16 +132,18 @@ async def test_enrich_adjustments_matches_local_day_for_utc_record(async_db_mock
         user_id=1,
         record_datetime=datetime(2023, 10, 2, 1, 0, tzinfo=timezone.utc),
     )
-    mock_scalars = MagicMock()
-    mock_scalars.all.return_value = [record]
-    async_db_mock.scalars.return_value = mock_scalars
+    mock_records = MagicMock()
+    mock_records.all.return_value = [record]
+    mock_schedules = MagicMock()
+    mock_schedules.all.return_value = []
+    async_db_mock.scalars.side_effect = [mock_records, mock_schedules]
 
     result = await adjustment_service._enrich_adjustments_with_records(
         async_db_mock, [adjustment]
     )
 
     assert result[0].time_records == [record]
-    query = async_db_mock.scalars.call_args.args[0]
+    query = async_db_mock.scalars.call_args_list[0].args[0]
     datetime_params = [
         value for value in query.compile().params.values()
         if isinstance(value, datetime)

@@ -714,5 +714,5 @@ async def test_payroll_closure_flags_legacy_read_and_sql_query_counts(api, pg_se
         _, stmts_100 = await _count_sql_statements(
             session, adjustment_service._enrich_adjustments_with_records(session, loaded_100)
         )
-        assert len(stmts_1) == 3, f"Esperava 3 SQLs para 1 ajuste, obteve {len(stmts_1)}"
-        assert len(stmts_100) == 3, f"Esperava 3 SQLs para 100 ajustes, obteve {len(stmts_100)}"
+        assert len(stmts_1) == 4, f"Esperava 4 SQLs para 1 ajuste, obteve {len(stmts_1)}"
+        assert len(stmts_100) == 4, f"Esperava 4 SQLs para 100 ajustes, obteve {len(stmts_100)}"

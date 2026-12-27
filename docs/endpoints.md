@@ -144,6 +144,7 @@ Exemplo de resposta:
 - `user_id` (`>= 1`): aplicado apenas quando `scope=team`; em `scope=mine`, é ignorado em favor do próprio usuário autenticado.
 - `adjustment_type`: aplicado nos dois escopos. Em `scope=mine`, ajustes `DAILY_EXCESS` com status `PENDING` continuam ocultos mesmo quando `adjustment_type=DAILY_EXCESS`.
 - A resposta inclui `manager_name` (`string | null`) com o nome do gestor/mantenedor responsável pela revisão.
+- A resposta inclui `expected_schedule` (`{ entry_1, exit_1, entry_2, exit_2, daily_minutes } | null`) com o expediente vigente do colaborador na data alvo (`target_date`), resolvido em lote por vigência histórica (`valid_from` / `valid_until`) e dia da semana; retorna `null` quando não há expediente cadastrado para aquele dia.
 - Em registros `DAILY_EXCESS`, o objeto `metadata_info` inclui `tempo_excedente_minutos`, `tempo_aprovado_minutos`, `motivo`, `jornada_excedente_minutos` (`int | null`), `almoco_adiantado_minutos` (`int | null`), `trabalhado_minutos` (`int | null`), `expediente_previsto_minutos` (`int | null`) e `periodo_fechado` (`bool`). Regras de composição e fallback em [`ajustes-minutos.md`](ajustes-minutos.md).
 
 #### Detalhes de `PUT /api/v1/adjustments/admin/{id}/revert-status`
