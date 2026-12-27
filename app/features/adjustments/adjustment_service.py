@@ -31,6 +31,7 @@ from app.features.adjustments.adjustment_repository import (
     async_adjustment_repository,
 )
 from app.features.adjustments.adjustment_schemas import (
+    AdjustmentExpectedSchedule,
     AdjustmentRequestCreate,
     AdjustmentRequestResponse,
     AdjustmentReviewRequest,
@@ -44,13 +45,14 @@ from app.features.payroll.payroll_service import payroll_service
 from app.features.system.audit_service import audit_service, serialize_model
 from app.features.time_records.time_record_models import TimeRecord
 from app.features.users.user_exceptions import UserNotFoundError
-from app.features.users.user_models import User
+from app.features.users.user_models import User, UserWorkScheduleConfig
 from app.features.users.user_repository import async_user_repository
 from app.shared import deps
 from app.shared.enums import AdjustmentStatus, AdjustmentType, UserRole
 from app.shared.storage import resolve_stored_file
 from app.shared.timezone import local_day_bounds, to_app_timezone
 from app.shared.upload_storage import UploadCategory, upload_storage
+from app.shared.work_schedule_time import schedule_expected_seconds
 
 NOT_FOUND_MSG = "Solicitação não encontrada."
 
@@ -124,6 +126,67 @@ class AdjustmentService:
 
         for adj in adjustments:
             adj.time_records = list(records_by_pair.get((adj.user_id, adj.target_date), ()))
+
+        schedule_conditions = [
+            and_(
+                UserWorkScheduleConfig.user_id == uid,
+                UserWorkScheduleConfig.day_of_week.in_(sorted({d.weekday() for d in dates})),
+                UserWorkScheduleConfig.valid_from <= max(dates),
+                or_(
+                    UserWorkScheduleConfig.valid_until.is_(None),
+                    UserWorkScheduleConfig.valid_until >= min(dates),
+                ),
+            )
+            for uid, dates in sorted(dates_by_user.items())
+        ]
+        schedules_filter = (
+            schedule_conditions[0]
+            if len(schedule_conditions) == 1
+            else or_(*schedule_conditions)
+        )
+        schedules_stmt = (
+            select(UserWorkScheduleConfig)
+            .where(schedules_filter)
+            .order_by(
+                UserWorkScheduleConfig.valid_from.desc(),
+                UserWorkScheduleConfig.id.desc(),
+            )
+        )
+        schedule_rows = (await db.scalars(schedules_stmt)).all()
+        schedules_by_user_weekday: dict[tuple[int, int], list[UserWorkScheduleConfig]] = {}
+        for sched in schedule_rows:
+            schedules_by_user_weekday.setdefault(
+                (sched.user_id, sched.day_of_week), []
+            ).append(sched)
+
+        for adj in adjustments:
+            candidates = schedules_by_user_weekday.get(
+                (adj.user_id, adj.target_date.weekday()), ()
+            )
+            matched_sched = next(
+                (
+                    sched
+                    for sched in candidates
+                    if sched.valid_from <= adj.target_date
+                    and (sched.valid_until is None or sched.valid_until >= adj.target_date)
+                ),
+                None,
+            )
+            if matched_sched is not None:
+                expected_minutes = int(
+                    (
+                        Decimal(str(schedule_expected_seconds(matched_sched))) / Decimal(60)
+                    ).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+                )
+                adj.expected_schedule = AdjustmentExpectedSchedule(  # type: ignore[attr-defined]
+                    entry_1=matched_sched.entry_1.strftime("%H:%M") if matched_sched.entry_1 else None,
+                    exit_1=matched_sched.exit_1.strftime("%H:%M") if matched_sched.exit_1 else None,
+                    entry_2=matched_sched.entry_2.strftime("%H:%M") if matched_sched.entry_2 else None,
+                    exit_2=matched_sched.exit_2.strftime("%H:%M") if matched_sched.exit_2 else None,
+                    daily_minutes=expected_minutes,
+                )
+            else:
+                adj.expected_schedule = None  # type: ignore[attr-defined]
 
         excess_adjustments = [
             a for a in adjustments if a.adjustment_type == AdjustmentType.DAILY_EXCESS

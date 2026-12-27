@@ -107,6 +107,16 @@ class AdjustmentAttachmentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AdjustmentExpectedSchedule(BaseModel):
+    entry_1: str | None = None
+    exit_1: str | None = None
+    entry_2: str | None = None
+    exit_2: str | None = None
+    daily_minutes: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class AdjustmentRequestResponse(AdjustmentRequestBase):
     id: int
     user_id: int
@@ -120,6 +130,7 @@ class AdjustmentRequestResponse(AdjustmentRequestBase):
     reviewed_at: datetime | None = None
     attachments: list[AdjustmentAttachmentResponse] = []
     time_records: list[TimeRecordSimple] = []
+    expected_schedule: AdjustmentExpectedSchedule | None = None
 
     _work_excess_minutes: int | None = PrivateAttr(default=None)
     _early_return_minutes: int | None = PrivateAttr(default=None)

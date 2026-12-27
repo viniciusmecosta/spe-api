@@ -499,7 +499,7 @@ async def test_enrich_query_counts_empty_non_excess_and_constant_for_daily_exces
     assert res_empty == []
     assert len(q_empty) == 0
 
-    # 2. Non-DAILY_EXCESS page (WAIVER + FORGOT_PUNCH): exactly 1 query (time_records only)
+    # 2. Non-DAILY_EXCESS page (WAIVER + FORGOT_PUNCH): 2 queries (time_records + user_work_schedule_configs)
     waiver = AdjustmentRequest(
         id=200,
         user_id=1,
@@ -522,10 +522,12 @@ async def test_enrich_query_counts_empty_non_excess_and_constant_for_daily_exces
 
     with _count_queries(async_db_session) as q_non_excess:
         await service._enrich_adjustments_with_records(async_db_session, [waiver, forgot])
-    assert len(q_non_excess) == 1
-    assert "time_records" in q_non_excess[0].lower()
-    assert "daily_summaries" not in q_non_excess[0].lower()
-    assert "payroll_closures" not in q_non_excess[0].lower()
+    assert len(q_non_excess) == 2
+    joined_non_excess = "\n".join(q_non_excess).lower()
+    assert "time_records" in joined_non_excess
+    assert "user_work_schedule_configs" in joined_non_excess
+    assert "daily_summaries" not in joined_non_excess
+    assert "payroll_closures" not in joined_non_excess
 
     # 3. 1 DAILY_EXCESS vs 50 DAILY_EXCESS across sparse years (2024 and 2026) with 2025 records in between
     single_adj = _make_daily_excess(adj_id=300, user_id=1, target_date=date(2024, 1, 1))
@@ -566,17 +568,18 @@ async def test_enrich_query_counts_empty_non_excess_and_constant_for_daily_exces
     async_db_session.add_all([single_adj, *many_adjs, rec_valid, rec_ignored, rec_deleted, rec_2025])
     await async_db_session.commit()
 
-    # Check 1 DAILY_EXCESS -> 3 queries
+    # Check 1 DAILY_EXCESS -> 4 queries (time_records + schedules + daily_summaries + payroll_closures)
     with _count_queries(async_db_session) as q_one:
         await service._enrich_adjustments_with_records(async_db_session, [single_adj])
-    assert len(q_one) == 3
+    assert len(q_one) == 4
 
-    # Check 50 DAILY_EXCESS -> still exactly 3 queries, and intermediate 2025 record not fetched
+    # Check 50 DAILY_EXCESS -> still exactly 4 queries, and intermediate 2025 record not fetched
     with _count_queries(async_db_session) as q_fifty:
         enriched_fifty = await service._enrich_adjustments_with_records(async_db_session, many_adjs)
-    assert len(q_fifty) == 3
+    assert len(q_fifty) == 4
     joined = "\n".join(q_fifty).lower()
     assert "time_records" in joined
+    assert "user_work_schedule_configs" in joined
     assert "daily_summaries" in joined
     assert "payroll_closures" in joined
 
