@@ -101,6 +101,7 @@ class PayrollService:
         history = []
         for h in month_closures:
             history.append({
+                "id": h.id,
                 "action": "Fechamento",
                 "timestamp": h.closed_at,
                 "user_id": h.closed_by_user_id,
@@ -110,6 +111,7 @@ class PayrollService:
             })
             if h.deleted_at:
                 history.append({
+                    "id": None,
                     "action": "Reabertura",
                     "timestamp": h.deleted_at,
                     "user_id": h.deleted_by,

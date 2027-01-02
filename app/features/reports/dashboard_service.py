@@ -31,7 +31,7 @@ from app.features.time_records.time_record_repository import (
 from app.features.timesheets.anomaly_service import anomaly_service
 from app.features.users.user_models import User
 from app.shared import deps
-from app.shared.enums import RecordType, UserRole
+from app.shared.enums import TRACKED_ROLES, RecordType
 from app.shared.trusted_time_service import trusted_time_service
 from app.utils.formatters import format_short_name
 
@@ -61,7 +61,7 @@ class DashboardService:
 
         stmt = select(func.count(User.id)).where(
             User.is_active.is_(True),
-            User.role == UserRole.EMPLOYEE,
+            User.role.in_(TRACKED_ROLES),
             User.is_exempt_from_rules.is_(False),
         )
         active_users = (await session.scalar(stmt)) or 0
@@ -179,7 +179,7 @@ class DashboardService:
         month_val = month if month else now.month
         year_val = year if year else now.year
         stmt = select(User).options(selectinload(User.historical_schedules)).where(
-            User.role == UserRole.EMPLOYEE,
+            User.role.in_(TRACKED_ROLES),
             User.is_exempt_from_rules.is_(False)
         )
         res = await session.scalars(stmt)

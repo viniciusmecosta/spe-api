@@ -19,7 +19,7 @@ from app.shared.enums import AdjustmentStatus, AdjustmentType, UserRole
 @pytest.fixture
 def client():
     user = User(id=17, role=UserRole.MANAGER, is_active=True)
-    app.dependency_overrides[deps.get_current_manager] = lambda: user
+    app.dependency_overrides[deps.get_current_supervisor] = lambda: user
     with TestClient(app) as transport:
         yield transport
     app.dependency_overrides.clear()
@@ -39,6 +39,7 @@ def test_review_delegates_to_service(client, mocker, status):
     review.assert_awaited_once_with(
         request_id=7, manager_id=17,
         review=AdjustmentReviewRequest(status=status, comment='Decisão fundamentada'),
+        reviewer_role=UserRole.MANAGER,
     )
 
 
@@ -72,11 +73,15 @@ async def test_service_dispatches_review_without_changing_domain_rules(status):
     result = await service.review_adjustment(request_id=7, manager_id=17, review=review)
     if status == 'APPROVED':
         assert result == 'approved'
-        service.approve_adjustment.assert_awaited_once_with(request_id=7, manager_id=17, comment='Motivo', approved_amount_hours=1)
+        service.approve_adjustment.assert_awaited_once_with(
+            request_id=7, manager_id=17, comment='Motivo', approved_amount_hours=1, reviewer_role=None,
+        )
         service.reject_adjustment.assert_not_awaited()
     else:
         assert result == 'rejected'
-        service.reject_adjustment.assert_awaited_once_with(request_id=7, manager_id=17, comment='Motivo')
+        service.reject_adjustment.assert_awaited_once_with(
+            request_id=7, manager_id=17, comment='Motivo', reviewer_role=None,
+        )
         service.approve_adjustment.assert_not_awaited()
 
 

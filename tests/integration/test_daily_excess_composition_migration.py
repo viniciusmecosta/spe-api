@@ -24,10 +24,11 @@ def test_daily_excess_composition_schema_constraint_and_backfill(pg_url):
     config = _alembic_config()
     url = _sync_url(pg_url)
 
-    # 1. Upgrade em banco novo -> head == '014', tipos, nulabilidade, default e constraint.
+    # 1. Upgrade em banco novo -> head >= '014', tipos, nulabilidade, default e constraint.
     with psycopg2.connect(url) as conn, conn.cursor() as cur:
         cur.execute("SELECT version_num FROM alembic_version")
-        assert cur.fetchone() == ("014",)
+        version_row = cur.fetchone()
+        assert version_row is not None and version_row[0] >= "014"
 
         cur.execute(
             """
@@ -185,7 +186,8 @@ def test_daily_excess_composition_schema_constraint_and_backfill(pg_url):
     def _assert_upgraded_state():
         with psycopg2.connect(url) as conn, conn.cursor() as cur:
             cur.execute("SELECT version_num FROM alembic_version")
-            assert cur.fetchone() == ("014",)
+            version_row = cur.fetchone()
+            assert version_row is not None and version_row[0] >= "014"
 
             cur.execute(
                 """

@@ -37,7 +37,7 @@ from app.features.users.user_repository import (
     async_user_repository,
 )
 from app.shared import deps
-from app.shared.enums import UserRole
+from app.shared.enums import TRACKED_ROLES
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class TimesheetService:
             select(User)
             .join(TimeRecord, User.id == TimeRecord.user_id)
             .where(
-                User.role == UserRole.EMPLOYEE,
+                User.role.in_(TRACKED_ROLES),
                 User.is_exempt_from_rules.is_(False),
                 TimeRecord.record_datetime >= start_dt,
                 TimeRecord.record_datetime <= end_dt,

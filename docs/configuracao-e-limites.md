@@ -47,7 +47,7 @@ Os uploads passam por duas checagens:
 | Variável | Exemplo / Padrão                      | Descrição |
 | --- |---------------------------------------| --- |
 | `PROJECT_NAME` | `"SPE - Sistema de Ponto Eletrônico"` | Nome da API exibido na rota raiz, relatórios e OpenAPI. |
-| `APP_VERSION` | `"2.0.7"`                             | Versão retornada em `/api/v1/health` e no OpenAPI. |
+| `APP_VERSION` | `"2.1.0"`                             | Versão retornada em `/api/v1/health` e no OpenAPI. |
 | `ENVIRONMENT` | `"PROD"`                              | Ambiente de execução (`DEV`, `TEST` ou `PROD`). |
 | `TIMEZONE` | `"America/Fortaleza"`                 | Fuso horário usado na apuração de ponto, agendador cron e registros de batida. |
 | `UPLOAD_DIR` | `"uploads"`                           | Pasta local onde ficam salvos anexos, logos, relatórios fechados e firmwares. |

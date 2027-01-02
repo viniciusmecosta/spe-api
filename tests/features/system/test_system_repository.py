@@ -3,9 +3,18 @@ from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
-from app.features.system.system_models import AuditLog, RoutineLog, get_local_time, get_local_time_naive, \
-    normalize_datetime
-from app.features.system.system_repository import AsyncAuditRepository, AsyncRoutineLogRepository
+
+from app.features.system.system_models import (
+    AuditLog,
+    RoutineLog,
+    get_local_time,
+    get_local_time_naive,
+    normalize_datetime,
+)
+from app.features.system.system_repository import (
+    AsyncAuditRepository,
+    AsyncRoutineLogRepository,
+)
 from app.features.system.system_schemas import AuditLogCreate
 
 
@@ -36,7 +45,8 @@ async def test_audit_repository(async_db_session, async_normal_user):
     )
     assert created.id is not None
 
-    logs = await repo.get_logs(async_db_session, action="CREATE", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31),
+    today = get_local_time().date()
+    logs = await repo.get_logs(async_db_session, action="CREATE", start_date=date(today.year, 1, 1), end_date=date(today.year, 12, 31),
                          order_by="asc")
     assert len(logs) >= 1
 
@@ -84,12 +94,13 @@ async def test_routine_log_repository(async_db_session):
     last_date = await repo.get_last_successful_target_date(async_db_session, "SYNC")
     assert last_date == date(2026, 1, 1)
 
+    today = get_local_time().date()
     logs = await repo.get_logs(
         async_db_session,
         routine_type="SYNC",
         status="SUCCESS",
-        start_date=date(2026, 1, 1),
-        end_date=date(2026, 12, 31),
+        start_date=date(today.year, 1, 1),
+        end_date=date(today.year, 12, 31),
         order_by="asc"
     )
     assert isinstance(logs, list)

@@ -57,8 +57,14 @@ class DayOfWeek(int, enum.Enum):
 
 class UserRole(enum.StrEnum):
     EMPLOYEE = "EMPLOYEE"
+    SUPERVISOR = "SUPERVISOR"
     MANAGER = "MANAGER"
     MAINTAINER = "MAINTAINER"
+
+
+TRACKED_ROLES: tuple[UserRole, ...] = (UserRole.EMPLOYEE, UserRole.SUPERVISOR)
+SUPERVISION_ROLES: tuple[UserRole, ...] = (UserRole.SUPERVISOR, UserRole.MANAGER, UserRole.MAINTAINER)
+ADMIN_ROLES: tuple[UserRole, ...] = (UserRole.MANAGER, UserRole.MAINTAINER)
 
 
 class RecordType(enum.StrEnum):

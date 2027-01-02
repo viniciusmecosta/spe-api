@@ -22,7 +22,7 @@ from app.features.users.user_repository import (
 )
 from app.features.users.user_schemas import UserCreate, UserResponse, UserUpdate
 from app.features.users.user_validator import UserValidator
-from app.shared.enums import UserRole
+from app.shared.enums import TRACKED_ROLES, UserRole
 from app.utils.formatters import format_name
 
 
@@ -126,7 +126,7 @@ class UserService:
     ) -> UserResponse:
         update_data = self._extract_data(user_in)
         current_password = update_data.pop("current_password", None) or ""
-        if (update_data.get("password") and current_user.role == UserRole.EMPLOYEE
+        if (update_data.get("password") and current_user.role in TRACKED_ROLES
                 and not await asyncio.to_thread(verify_password, current_password, current_user.password_hash)):
             raise InvalidCurrentPasswordError()
         return await self.update_user(

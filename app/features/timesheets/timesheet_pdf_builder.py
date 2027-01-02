@@ -253,6 +253,7 @@ class TimesheetPdfBuilder:
     def _draw_employee_header(self, story, user, section_heading_style, header_style):
         role_map = {
             "EMPLOYEE": "Funcionário",
+            "SUPERVISOR": "Supervisor",
             "MANAGER": "Gestor",
             "MAINTAINER": "Mantenedor"
         }

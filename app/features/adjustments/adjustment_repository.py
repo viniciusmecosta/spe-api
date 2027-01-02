@@ -15,7 +15,7 @@ from app.features.adjustments.adjustment_models import (
 )
 from app.features.adjustments.adjustment_schemas import AdjustmentRequestCreate
 from app.features.users.user_models import User
-from app.shared.enums import AdjustmentStatus, AdjustmentType, UserRole
+from app.shared.enums import TRACKED_ROLES, AdjustmentStatus, AdjustmentType
 
 
 def _build_adjustment_model(obj_in: AdjustmentRequestCreate, user_id: int | None = None) -> AdjustmentRequest:
@@ -232,7 +232,7 @@ class AsyncAdjustmentRepository(AsyncBaseRepository[AdjustmentRequest, Adjustmen
                 oldest_col.label("oldest_pending_date"),
             )
             .outerjoin(agg_subq, agg_subq.c.user_id == User.id)
-            .where(User.role == UserRole.EMPLOYEE)
+            .where(User.role.in_(TRACKED_ROLES))
         )
 
         if not include_inactive:

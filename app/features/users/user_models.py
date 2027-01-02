@@ -50,7 +50,9 @@ class UserWorkScheduleConfig(Base):
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint("role IN ('EMPLOYEE', 'MANAGER', 'MAINTAINER')", name="users_role_check"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('EMPLOYEE', 'SUPERVISOR', 'MANAGER', 'MAINTAINER')", name="users_role_check"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     username: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)

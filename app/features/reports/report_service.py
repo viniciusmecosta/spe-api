@@ -47,7 +47,13 @@ from app.features.users.user_repository import (
     async_user_repository,
 )
 from app.shared import deps
-from app.shared.enums import AdjustmentStatus, UserRole
+from app.shared.enums import (
+    ADMIN_ROLES,
+    SUPERVISION_ROLES,
+    TRACKED_ROLES,
+    AdjustmentStatus,
+    UserRole,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +87,7 @@ class ReportService:
         )
 
     def apply_employee_filters(self, query, employee_ids: list[int] | None = None):
-        query = query.filter(User.role == UserRole.EMPLOYEE)
+        query = query.filter(User.role.in_(TRACKED_ROLES))
         query = query.filter(User.is_exempt_from_rules.is_(False))
         if employee_ids:
             query = query.filter(User.id.in_(employee_ids))
@@ -139,7 +145,7 @@ class ReportService:
             session, user_id, start_dt, end_dt, start_date, end_date, month, year, is_own_user
         )
 
-        is_manager = current_user is not None and current_user.role in [UserRole.MANAGER, UserRole.MAINTAINER]
+        is_manager = current_user is not None and current_user.role in ADMIN_ROLES
 
         period_result = await self._calculate_period(
             session, user_id, start_date, end_date, records,
@@ -276,14 +282,12 @@ class ReportService:
         )) for user in users]
 
     def check_report_permission(self, current_user: User) -> None:
-        is_manager = current_user.role in [UserRole.MANAGER, UserRole.MAINTAINER]
-        if not is_manager and not current_user.can_export_report:
+        if current_user.role not in SUPERVISION_ROLES and not current_user.can_export_report:
             raise ReportGlobalPermissionError()
 
     def check_user_report_access(self, current_user: User, user_id: int,
                                  detail: str | None = None) -> None:
-        is_manager = current_user.role in [UserRole.MANAGER, UserRole.MAINTAINER]
-        if not is_manager and not current_user.can_export_report and current_user.id != user_id:
+        if current_user.role not in SUPERVISION_ROLES and not current_user.can_export_report and current_user.id != user_id:
             raise ReportAccessDeniedError(user_id=user_id, detail=detail)
 
     async def get_advanced_user_report_or_404(
@@ -296,7 +300,7 @@ class ReportService:
         self.check_user_report_access(
             current_user, user_id, detail="Sem permissão para ver relatório de outros usuários."
         )
-        now = datetime.now()
+        now = datetime.now(ZoneInfo(settings.TIMEZONE))
         month_val = month if month else now.month
         year_val = year if year else now.year
         report = await self.get_advanced_user_report(session, user_id, month_val, year_val, current_user)
@@ -347,7 +351,7 @@ class ReportService:
         assert now is not None
         if current_user.role == UserRole.MAINTAINER:
             return
-        if current_user.role == UserRole.MANAGER:
+        if current_user.role in (UserRole.MANAGER, UserRole.SUPERVISOR):
             await self._validate_manager_export_permission(session, month, year)
             return
         await self._validate_employee_export_permission(session, current_user, month, year, now)

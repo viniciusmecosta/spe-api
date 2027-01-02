@@ -121,7 +121,7 @@ async def export_operational_data(
         month: Month,
         year: Year,
         service: Annotated[OperationalExportService, Depends()],
-        current_user: Annotated[User, Depends(deps.get_current_manager)],
+        current_user: Annotated[User, Depends(deps.get_current_supervisor)],
         user_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> Response:
     return await service.export(kind=kind, user_id=user_id, month=month, year=year, user=current_user)

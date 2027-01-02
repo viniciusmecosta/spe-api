@@ -17,7 +17,7 @@ from app.features.users.user_pagination import (
     user_sort_order,
 )
 from app.features.users.user_schemas import UserCreate, UserUpdate
-from app.shared.enums import UserRole
+from app.shared.enums import TRACKED_ROLES, UserRole
 
 
 def _build_users_filter_stmt(
@@ -210,7 +210,7 @@ class AsyncUserRepository(AsyncBaseRepository[User, UserCreate, UserUpdate]):
             selectinload(User.current_schedules_rel),
             selectinload(User.biometrics),
             selectinload(User.historical_schedules)
-        ).where(User.is_active.is_(True), User.role == UserRole.EMPLOYEE)
+        ).where(User.is_active.is_(True), User.role.in_(TRACKED_ROLES))
         result = await db.scalars(stmt)
         return list(result.all())
 

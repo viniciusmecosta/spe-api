@@ -12,7 +12,7 @@ def test_document_verification_requires_authentication():
 
 
 def test_document_verification_accepts_manager():
-    app.dependency_overrides[deps.get_current_manager] = lambda: object()
+    app.dependency_overrides[deps.get_current_supervisor] = lambda: object()
     try:
         with TestClient(app) as client:
             response = client.post(
@@ -22,4 +22,4 @@ def test_document_verification_accepts_manager():
         assert response.status_code == 200
         assert response.json()["authentic"] is True
     finally:
-        app.dependency_overrides.pop(deps.get_current_manager, None)
+        app.dependency_overrides.pop(deps.get_current_supervisor, None)

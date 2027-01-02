@@ -68,7 +68,7 @@ async def waive_absence_admin(
 )
 async def read_adjustments_summary_by_user(
         service: Annotated[AdjustmentService, Depends()],
-        current_user: Annotated[User, Depends(deps.get_current_manager)],
+        current_user: Annotated[User, Depends(deps.get_current_supervisor)],
         adjustment_type: AdjustmentType | None = None,
         include_inactive: bool = False,
 ) -> TeamAdjustmentSummaryResponse:
@@ -142,9 +142,11 @@ async def review_adjustment(
         id: int,
         body: AdjustmentReviewRequest,
         service: Annotated[AdjustmentService, Depends()],
-        current_user: Annotated[User, Depends(deps.get_current_manager)],
+        current_user: Annotated[User, Depends(deps.get_current_supervisor)],
 ) -> AdjustmentRequestResponse:
-    return await service.review_adjustment(request_id=id, manager_id=current_user.id, review=body)
+    return await service.review_adjustment(
+        request_id=id, manager_id=current_user.id, review=body, reviewer_role=current_user.role,
+    )
 
 
 @router.delete(
