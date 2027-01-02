@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import Select, select, tuple_
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -58,7 +58,7 @@ class OperationalExportService:
     ) -> AsyncIterator[list[dict]]:
         cursor: tuple[datetime, int] | None = None
         while True:
-            statement: Select[Any]
+            statement: Any
             if user_id is None:
                 statement = select(TimeRecord, User.name).join(User, TimeRecord.user_id == User.id)
             else:
