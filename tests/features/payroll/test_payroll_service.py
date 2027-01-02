@@ -65,12 +65,14 @@ def mock_user_employee():
 
 def test_build_history():
     closure1 = MagicMock()
+    closure1.id = 101
     closure1.closed_at = datetime(2023, 1, 10)
     closure1.closed_by_user_id = 1
     closure1.closed_by.name = "Manager"
     closure1.deleted_at = None
 
     closure2 = MagicMock()
+    closure2.id = 102
     closure2.closed_at = datetime(2023, 1, 5)
     closure2.closed_by_user_id = 2
     closure2.closed_by.name = "Maintainer"
@@ -83,12 +85,15 @@ def test_build_history():
     history = payroll_service._build_history(closures)
 
     assert len(history) == 3
+    assert history[0]["id"] == 101
     assert history[0]["action"] == "Fechamento"
     assert history[0]["timestamp"] == datetime(2023, 1, 10)
 
+    assert history[1]["id"] is None
     assert history[1]["action"] == "Reabertura"
     assert history[1]["timestamp"] == datetime(2023, 1, 8)
 
+    assert history[2]["id"] == 102
     assert history[2]["action"] == "Fechamento"
     assert history[2]["timestamp"] == datetime(2023, 1, 5)
 

@@ -58,7 +58,7 @@ class OperationalExportService:
     ) -> AsyncIterator[list[dict]]:
         cursor: tuple[datetime, int] | None = None
         while True:
-            statement: Select[*tuple[Any, ...]]
+            statement: Select[Any]
             if user_id is None:
                 statement = select(TimeRecord, User.name).join(User, TimeRecord.user_id == User.id)
             else:

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
+from app.database import models as _all_models  # noqa: F401
 from app.database.base import Base
 from app.features.companies.company_models import Company
 from app.features.users.user_models import User

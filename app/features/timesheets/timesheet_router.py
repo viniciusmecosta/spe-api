@@ -21,7 +21,7 @@ anomalies_router = APIRouter(responses={**AUTH_RESPONSES})
 
 @router.get(
     "/user/{user_id}/pdf",
-    dependencies=[Depends(deps.get_current_manager)],
+    dependencies=[Depends(deps.get_current_supervisor)],
     responses={**BAD_REQUEST_RESPONSE, **CRUD_RESPONSES},
 )
 async def get_official_timesheet_user_pdf(
@@ -41,7 +41,7 @@ async def get_official_timesheet_user_pdf(
 
 @router.get(
     "/all/pdf",
-    dependencies=[Depends(deps.get_current_manager)],
+    dependencies=[Depends(deps.get_current_supervisor)],
     responses={
         **BAD_REQUEST_RESPONSE,
         200: {

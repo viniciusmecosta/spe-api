@@ -32,6 +32,7 @@ PayrollTransitionRequest = Annotated[
 
 
 class PayrollHistoryItem(BaseModel):
+    id: int | None = None
     action: str
     timestamp: datetime
     user_id: int

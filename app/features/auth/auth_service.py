@@ -16,7 +16,7 @@ from app.features.auth.auth_repository import auth_repository
 from app.features.auth.auth_schemas import Token
 from app.features.users.user_models import User
 from app.features.users.user_repository import async_user_repository
-from app.shared.enums import UserRole
+from app.shared.enums import TRACKED_ROLES
 
 TIMING_EQUALIZER_HASH = security.get_password_hash(secrets.token_urlsafe(32))
 
@@ -99,7 +99,7 @@ class AuthService:
             raise InvalidCredentialsError()
         allow_bypass = (
             is_dev()
-            and user.role == UserRole.EMPLOYEE
+            and user.role in TRACKED_ROLES
             and user.password_change_required is not True
         )
         if not allow_bypass and not await asyncio.to_thread(

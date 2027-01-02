@@ -31,7 +31,7 @@ from app.features.reports.report_service import report_service
 from app.features.time_records.time_record_models import TimeRecord
 from app.features.users.user_models import User
 from app.shared import deps
-from app.shared.enums import UserRole
+from app.shared.enums import SUPERVISION_ROLES, UserRole
 from app.shared.storage import resolve_stored_file
 
 
@@ -43,7 +43,7 @@ class ExcelService:
     def _validate_employee_report_period(self, current_user: User, month: int, year: int):
         if not current_user:
             return
-        if current_user.role in [UserRole.MANAGER, UserRole.MAINTAINER]:
+        if current_user.role in SUPERVISION_ROLES:
             return
 
         now = sys.modules['datetime'].datetime.now()

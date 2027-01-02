@@ -18,7 +18,7 @@ from app.features.auth.auth_models import RefreshToken
 from app.features.auth.auth_schemas import TokenPayload
 from app.features.devices.device_models import DeviceCredential
 from app.features.users.user_models import User
-from app.shared.enums import DeviceKeyType, UserRole
+from app.shared.enums import ADMIN_ROLES, SUPERVISION_ROLES, DeviceKeyType, UserRole
 
 reusable_oauth2 = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/login"
@@ -114,10 +114,21 @@ def get_current_active_user(
     return current_user
 
 
+def get_current_supervisor(
+        current_user: Annotated[User, Depends(get_current_active_user)],
+) -> User:
+    if current_user.role not in SUPERVISION_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso negado. Requer privilégios de Supervisor, Gerente ou Mantenedor."
+        )
+    return current_user
+
+
 def get_current_manager(
         current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> User:
-    if current_user.role not in [UserRole.MANAGER, UserRole.MAINTAINER]:
+    if current_user.role not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Acesso negado. Requer privilégios de Gerente ou Mantenedor."

@@ -157,7 +157,7 @@ def test_operational_export_route_passes_filters():
     manager = MagicMock(id=1, role=UserRole.MANAGER, is_active=True)
     service = MagicMock()
     service.export = AsyncMock(return_value=Response(content="{}", media_type="application/json"))
-    app.dependency_overrides[deps.get_current_manager] = lambda: manager
+    app.dependency_overrides[deps.get_current_supervisor] = lambda: manager
     app.dependency_overrides[OperationalExportService] = lambda: service
     try:
         with TestClient(app) as client:
@@ -174,7 +174,7 @@ def test_operational_export_route_allows_collective_records():
     manager = MagicMock(id=1, role=UserRole.MANAGER, is_active=True)
     service = MagicMock()
     service.export = AsyncMock(return_value=Response(content='{}', media_type='application/json'))
-    app.dependency_overrides[deps.get_current_manager] = lambda: manager
+    app.dependency_overrides[deps.get_current_supervisor] = lambda: manager
     app.dependency_overrides[OperationalExportService] = lambda: service
     try:
         with TestClient(app) as client:
@@ -242,7 +242,7 @@ def test_operational_download_over_http_is_signed():
     db.get.return_value = SimpleNamespace(id=7, name="Pessoa")
     db.scalars.return_value = MagicMock()
     db.scalars.return_value.all.return_value = []
-    app.dependency_overrides[deps.get_current_manager] = lambda: MagicMock(role=UserRole.MANAGER)
+    app.dependency_overrides[deps.get_current_supervisor] = lambda: MagicMock(role=UserRole.MANAGER)
     app.dependency_overrides[OperationalExportService] = lambda: OperationalExportService(db)
     try:
         with TestClient(app) as client:

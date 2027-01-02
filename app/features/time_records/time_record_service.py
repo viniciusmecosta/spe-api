@@ -55,6 +55,7 @@ from app.features.users.user_repository import (
 )
 from app.shared import deps
 from app.shared.enums import (
+    ADMIN_ROLES,
     RecordType,
     UserRole,
 )
@@ -364,7 +365,7 @@ class TimeRecordService:
         if not record:
             raise TimeRecordNotFoundError(record_id=record_id)
 
-        if current_user.role == UserRole.EMPLOYEE and record.user_id != current_user.id:
+        if current_user.role not in ADMIN_ROLES and record.user_id != current_user.id:
             raise ReceiptAccessDeniedError()
         return record
 

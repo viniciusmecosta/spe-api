@@ -14,7 +14,7 @@ router = APIRouter()
 @router.post("/verify")
 async def verify_document(
     file: Annotated[UploadFile, File(...)],
-    current_user: Annotated[User, Depends(deps.get_current_manager)],
+    current_user: Annotated[User, Depends(deps.get_current_supervisor)],
     service: Annotated[DocumentVerificationService, Depends()],
 ) -> dict[str, bool | str]:
     return await service.verify(file)

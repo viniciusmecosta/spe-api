@@ -21,6 +21,7 @@ from app.features.users.user_repository import (
 )
 from app.shared import deps
 from app.shared.enums import (
+    TRACKED_ROLES,
     AdjustmentStatus,
     AdjustmentType,
     DayOfWeek,
@@ -242,7 +243,7 @@ class AnomalyService:
     async def _fetch_anomaly_users(self, session, user_id: int | None):
         if user_id:
             user = await async_user_repository.get(session, user_id)
-            return [user] if user and user.is_active and user.role == UserRole.EMPLOYEE else []
+            return [user] if user and user.is_active and user.role in TRACKED_ROLES else []
         return await async_user_repository.get_active_employees(session)
 
     async def _fetch_anomaly_records_and_adjs(self, session, target_user_ids, dt_start, dt_end, start_date, end_date):

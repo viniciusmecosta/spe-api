@@ -48,7 +48,12 @@ from app.features.users.user_exceptions import UserNotFoundError
 from app.features.users.user_models import User, UserWorkScheduleConfig
 from app.features.users.user_repository import async_user_repository
 from app.shared import deps
-from app.shared.enums import AdjustmentStatus, AdjustmentType, UserRole
+from app.shared.enums import (
+    SUPERVISION_ROLES,
+    AdjustmentStatus,
+    AdjustmentType,
+    UserRole,
+)
 from app.shared.storage import resolve_stored_file
 from app.shared.timezone import local_day_bounds, to_app_timezone
 from app.shared.upload_storage import UploadCategory, upload_storage
@@ -302,7 +307,7 @@ class AdjustmentService:
             return await self.get_my_enriched(user_id=current_user.id, **filters)
         if scope != "team":
             raise DomainException(status_code=422, detail="Escopo de ajustes inválido.")
-        if current_user.role not in (UserRole.MANAGER, UserRole.MAINTAINER):
+        if current_user.role not in SUPERVISION_ROLES:
             raise AdjustmentPermissionError("Acesso negado aos ajustes da equipe.")
         return await self.get_all_enriched(user_id=user_id, **filters)
 
@@ -455,21 +460,34 @@ class AdjustmentService:
             await upload_storage.remove(stored)
             raise
 
+    def _validate_supervisor_review(
+        self, request: AdjustmentRequest, manager_id: int, reviewer_role: UserRole | None,
+    ) -> None:
+        if reviewer_role != UserRole.SUPERVISOR:
+            return
+        if request.user_id == manager_id:
+            raise AdjustmentPermissionError("Supervisores não podem julgar seus próprios ajustes.")
+        if request.status != AdjustmentStatus.PENDING:
+            raise AdjustmentPermissionError("Supervisores não podem alterar decisões já registradas.")
+
     async def review_adjustment(
         self, request_id: int, manager_id: int, review: AdjustmentReviewRequest,
+        reviewer_role: UserRole | None = None,
     ) -> AdjustmentRequestResponse:
         if review.status == AdjustmentStatus.APPROVED:
             return await self.approve_adjustment(
                 request_id=request_id, manager_id=manager_id, comment=review.comment,
-                approved_amount_hours=review.approved_amount_hours,
+                approved_amount_hours=review.approved_amount_hours, reviewer_role=reviewer_role,
             )
         return await self.reject_adjustment(
             request_id=request_id, manager_id=manager_id, comment=review.comment,
+            reviewer_role=reviewer_role,
         )
 
     @transactional
     async def approve_adjustment(self, db: AsyncSession | None = None, request_id: int = 0, manager_id: int = 0,
-                           comment: str | None = None, approved_amount_hours: float | None = None) -> AdjustmentRequestResponse:
+                           comment: str | None = None, approved_amount_hours: float | None = None,
+                           reviewer_role: UserRole | None = None) -> AdjustmentRequestResponse:
         session = db if db is not None else self.db
         assert session is not None
         await self.repo.lock(session, request_id)
@@ -477,6 +495,7 @@ class AdjustmentService:
         if not request:
             raise AdjustmentNotFoundError(adjustment_id=request_id)
         await self._validate_period_open(session, request.target_date)
+        self._validate_supervisor_review(request, manager_id, reviewer_role)
 
         if request.status == AdjustmentStatus.APPROVED and request.adjustment_type != AdjustmentType.DAILY_EXCESS:
             return await self._build_response(session, request)
@@ -506,7 +525,7 @@ class AdjustmentService:
 
     @transactional
     async def reject_adjustment(self, db: AsyncSession | None = None, request_id: int = 0, manager_id: int = 0,
-                          comment: str | None = None) -> AdjustmentRequestResponse:
+                          comment: str | None = None, reviewer_role: UserRole | None = None) -> AdjustmentRequestResponse:
         session = db if db is not None else self.db
         assert session is not None
         await self.repo.lock(session, request_id)
@@ -514,6 +533,7 @@ class AdjustmentService:
         if not request:
             raise AdjustmentNotFoundError(adjustment_id=request_id)
         await self._validate_period_open(session, request.target_date)
+        self._validate_supervisor_review(request, manager_id, reviewer_role)
 
         if request.status == AdjustmentStatus.APPROVED:
             await self._revert_adjustment_action(session, request, manager_id)
@@ -604,7 +624,7 @@ class AdjustmentService:
         if not adjustment:
             raise AdjustmentNotFoundError(adjustment_id=adjustment_id)
 
-        is_manager = current_user.role in [UserRole.MANAGER, UserRole.MAINTAINER]
+        is_manager = current_user.role in SUPERVISION_ROLES
         if adjustment.user_id != current_user.id and not is_manager:
             raise AdjustmentPermissionError("Acesso negado ao anexo.")
 
